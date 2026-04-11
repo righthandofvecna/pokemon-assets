@@ -1,33 +1,94 @@
 /**
  * Item shape definitions for the DPPt mining minigame.
- * Each shape is a 2D boolean array (rows × cols) representing grid cells occupied.
- * Iron shapes are separate and cannot be dug through.
+ * Shapes are derived dynamically from each item's image by analyzing opacity.
+ * Iron shapes are predefined and cannot be dug through.
  */
 
-// --- Item Shapes ---
-// Shapes sourced from the DPPt mining minigame originals.
-// Each is [row][col] with true = occupied.
+/**
+ * Load an image and return its pixel data.
+ * @param {string} src image URL/path
+ * @returns {Promise<{width: number, height: number, data: Uint8ClampedArray}>}
+ */
+function loadImageData(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      resolve({ width: canvas.width, height: canvas.height, data: imageData.data });
+    };
+    img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
+    img.src = src;
+  });
+}
 
-export const ITEM_SHAPES = [
-  { name: "sphere-small",   shape: [[true]] },
-  { name: "sphere-medium",  shape: [[true, true], [true, true]] },
-  { name: "sphere-large",   shape: [[false, true, false], [true, true, true], [false, true, false]] },
-  { name: "sphere-xl",      shape: [[false, true, true, false], [true, true, true, true], [true, true, true, true], [false, true, true, false]] },
-  { name: "fossil-skull",   shape: [[true, true, true], [true, true, true], [false, true, false]] },
-  { name: "fossil-armor",   shape: [[false, true, false], [true, true, true], [true, true, true]] },
-  { name: "fossil-claw",    shape: [[true, false], [true, true], [true, true]] },
-  { name: "fossil-root",    shape: [[true, true], [true, true], [false, true]] },
-  { name: "fossil-helix",   shape: [[true, true], [true, true], [true, false]] },
-  { name: "fossil-dome",    shape: [[false, true], [true, true], [true, true]] },
-  { name: "heart-scale",    shape: [[false, true, false], [true, true, true]] },
-  { name: "revive",         shape: [[false, true, false], [true, true, true], [false, true, false]] },
-  { name: "star-piece",     shape: [[false, true, false], [true, true, true], [false, true, false]] },
-  { name: "shard",          shape: [[true, true], [true, false]] },
-  { name: "evolution-stone", shape: [[true, true], [true, true]] },
-  { name: "plate",          shape: [[true, true, true, true], [true, true, true, true]] },
-  { name: "ever-stone",     shape: [[true, true], [true, true]] },
-  { name: "odd-keystone",   shape: [[true, true, true], [true, true, true], [true, true, true]] },
-  { name: "held-item",      shape: [[true, true], [true, false]] },
+/**
+ * Derive a boolean grid shape from image opacity data.
+ * Tries grid divisions of 2×2, 3×3, and 4×4 and picks the one with the fewest
+ * "awkward" cells (partially filled but <15% opaque).
+ * @param {{width: number, height: number, data: Uint8ClampedArray}} imageData
+ * @returns {boolean[][]}
+ */
+function deriveShapeFromImage(imageData) {
+  const { width, height, data } = imageData;
+  const ALPHA_THRESHOLD = 10; // pixel counts as opaque above this alpha
+
+  /**
+   * For a given grid size, compute cell fill fractions and count awkward cells.
+   * @param {number} gridSize number of cells per axis
+   */
+  function evaluateGrid(gridSize) {
+    const cellW = width / gridSize;
+    const cellH = height / gridSize;
+    const fills = [];
+    let awkwardCount = 0;
+
+    for (let gy = 0; gy < gridSize; gy++) {
+      const row = [];
+      for (let gx = 0; gx < gridSize; gx++) {
+        const x0 = Math.floor(gx * cellW);
+        const y0 = Math.floor(gy * cellH);
+        const x1 = Math.floor((gx + 1) * cellW);
+        const y1 = Math.floor((gy + 1) * cellH);
+        let opaque = 0;
+        let total = 0;
+        for (let py = y0; py < y1; py++) {
+          for (let px = x0; px < x1; px++) {
+            total++;
+            if (data[(py * width + px) * 4 + 3] > ALPHA_THRESHOLD) opaque++;
+          }
+        }
+        const fraction = total > 0 ? opaque / total : 0;
+        row.push(fraction);
+        if (fraction > 0 && fraction < 0.15) awkwardCount++;
+      }
+      fills.push(row);
+    }
+    return { gridSize, fills, awkwardCount };
+  }
+
+  const candidates = [2, 3, 4].map(evaluateGrid);
+  // Pick the grid with fewest awkward cells; tie-break by smaller grid
+  candidates.sort((a, b) => a.awkwardCount - b.awkwardCount || a.gridSize - b.gridSize);
+  const best = candidates[0];
+
+  // Convert fill fractions to booleans: ≥15% filled = true
+  return best.fills.map(row => row.map(f => f >= 0.15));
+}
+
+/**
+ * Fallback shape when an item has no image or it fails to load.
+ */
+const FALLBACK_SHAPES = [
+  [[true]],
+  [[true, true], [true, true]],
+  [[false, true, false], [true, true, true], [false, true, false]],
+  [[true, true], [true, false]],
 ];
 
 // --- Iron Shapes ---
@@ -66,21 +127,43 @@ export function rotateShape(shape, times = 0) {
 }
 
 /**
- * Pick `count` random item shapes (with replacement allowed for different shapes).
- * Returns shape definitions paired with the caller's UUIDs.
+ * Load item images and derive grid shapes from their opacity.
+ * Falls back to predefined shapes if image loading fails.
  * @param {string[]} uuids Foundry Item UUIDs (determines count)
- * @returns {{ uuid: string, shape: boolean[][], name: string }[]}
+ * @returns {Promise<{ uuid: string, shape: boolean[][], name: string, img: string|null }[]>}
  */
-export function assignShapesToItems(uuids) {
-  return uuids.map(uuid => {
-    const def = ITEM_SHAPES[Math.floor(Math.random() * ITEM_SHAPES.length)];
+export async function assignShapesToItems(uuids) {
+  const results = await Promise.all(uuids.map(async (uuid) => {
+    let item;
+    try { item = await fromUuid(uuid); } catch { item = null; }
+    const name = item?.name ?? uuid;
+    const img = item?.img ?? null;
+
+    let shape;
+    if (img) {
+      try {
+        const imageData = await loadImageData(img);
+        shape = deriveShapeFromImage(imageData);
+        // Ensure at least one cell is filled
+        if (!shape.some(row => row.some(Boolean))) {
+          shape = FALLBACK_SHAPES[Math.floor(Math.random() * FALLBACK_SHAPES.length)];
+        }
+      } catch {
+        shape = FALLBACK_SHAPES[Math.floor(Math.random() * FALLBACK_SHAPES.length)];
+      }
+    } else {
+      shape = FALLBACK_SHAPES[Math.floor(Math.random() * FALLBACK_SHAPES.length)];
+    }
+
     const rotation = Math.floor(Math.random() * 4);
     return {
       uuid,
-      shape: rotateShape(def.shape, rotation),
-      name: def.name,
+      shape: rotateShape(shape, rotation),
+      name,
+      img,
     };
-  });
+  }));
+  return results;
 }
 
 /**

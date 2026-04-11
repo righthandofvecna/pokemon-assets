@@ -100,6 +100,7 @@ export class MiningApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     // Create game model
     this.model = new MiningGrid(this.gridOpts);
+    await this.model.init();
 
     // Create renderer
     this.renderer = new MiningRenderer(container, this.model, {

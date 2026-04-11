@@ -18,7 +18,8 @@ export const Tool = Object.freeze({ PICK: "pick", HAMMER: "hammer" });
 /**
  * @typedef {Object} PlacedItem
  * @property {string} uuid Foundry Item UUID
- * @property {string} name shape name
+ * @property {string} name shape name / item name
+ * @property {string|null} img item image path
  * @property {boolean[][]} shape rotated shape
  * @property {number} originX grid X of top-left cell
  * @property {number} originY grid Y of top-left cell
@@ -87,9 +88,20 @@ export class MiningGrid {
       }))
     );
 
-    // Place items and iron
-    this.#placeItems(itemUuids);
+    // Iron is placed synchronously
     this.#placeIron(ironCount);
+
+    // Items require async image loading — call init() after construction
+    this._itemUuids = itemUuids;
+  }
+
+  /**
+   * Async initialization — loads item images and places them on the grid.
+   * Must be called after construction before the game starts.
+   */
+  async init() {
+    await this.#placeItems(this._itemUuids);
+    delete this._itemUuids;
   }
 
   /**
@@ -106,15 +118,16 @@ export class MiningGrid {
     return Math.max(1, Math.min(6, Math.round(biased)));
   }
 
-  #placeItems(uuids) {
+  async #placeItems(uuids) {
     if (!uuids.length) return;
-    const shapeDefs = assignShapesToItems(uuids);
+    const shapeDefs = await assignShapesToItems(uuids);
     for (const def of shapeDefs) {
       const placed = this.#tryPlace(def.shape, 100);
       if (!placed) continue; // skip if can't place after retries
       const item = {
         uuid: def.uuid,
         name: def.name,
+        img: def.img ?? null,
         shape: def.shape,
         originX: placed.x,
         originY: placed.y,
@@ -231,7 +244,6 @@ export class MiningGrid {
       const [cx, cy] = key.split(",").map(Number);
       const cell = this.getCell(cx, cy);
       if (!cell || cell.depth <= 0) continue;
-      if (cell.iron) continue; // iron is indestructible
 
       const oldDepth = cell.depth;
       cell.depth = Math.max(0, cell.depth - reduction);
@@ -290,7 +302,6 @@ export class MiningGrid {
       const [cx, cy] = key.split(",").map(Number);
       const cell = this.getCell(cx, cy);
       if (!cell || cell.depth <= 0) continue;
-      if (cell.iron) continue;
 
       const oldDepth = cell.depth;
       cell.depth = Math.max(0, cell.depth - reduction);
@@ -320,19 +331,15 @@ export class MiningGrid {
     const hitCell = this.getCell(hitX, hitY);
     let ironHit = false;
 
-    // Check if the center cell is iron
-    if (hitCell?.iron) {
+    // Check if the center cell is exposed iron (depth 0)
+    if (hitCell?.iron && hitCell.depth <= 0) {
       ironHit = true;
-      // Remove all damage except to the iron cell itself
+      // Exposed iron blocks all splash damage to adjacent cells
       for (const key of [...damageMap.keys()]) {
         const [cx, cy] = key.split(",").map(Number);
-        // Keep damage to non-adjacent-to-iron cells... actually iron blocks all adjacent
-        const adjToIron = Math.abs(cx - hitX) <= 1 && Math.abs(cy - hitY) <= 1;
-        if (adjToIron && !(cx === hitX && cy === hitY)) {
-          damageMap.delete(key);
-        }
+        if (cx === hitX && cy === hitY) continue;
+        damageMap.delete(key);
       }
-      damageMap.delete(`${hitX},${hitY}`); // iron itself is indestructible
       return ironHit;
     }
 

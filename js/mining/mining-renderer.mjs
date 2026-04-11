@@ -123,7 +123,7 @@ export class MiningRenderer {
     this.app.stage.addChild(this.uiLayer);
 
     this.#renderBackground(gridW, gridH);
-    this.#renderItems();
+    await this.#renderItems();
     this.#renderGrid();
     this.#renderStressBar(gridH);
     this.#renderToolBar(gridH + stressBarH);
@@ -144,14 +144,33 @@ export class MiningRenderer {
     }
   }
 
-  #renderItems() {
-    // Draw items as colored rectangles (placeholder until item sprites are separated)
-    const ITEM_COLORS = [0xdd8844, 0xcc6633, 0xbb5522, 0xee9955, 0xaa7744];
-    for (let i = 0; i < this.model.items.length; i++) {
-      const item = this.model.items[i];
-      const color = ITEM_COLORS[i % ITEM_COLORS.length];
-      for (let sy = 0; sy < item.shape.length; sy++) {
-        for (let sx = 0; sx < item.shape[sy].length; sx++) {
+  async #renderItems() {
+    // Load and render each item's image, stretched to fill its shape bounding box
+    for (const item of this.model.items) {
+      const shapeW = item.shape[0].length;
+      const shapeH = item.shape.length;
+
+      if (item.img) {
+        try {
+          const tex = await PIXI.Assets.load(item.img);
+          const baseTex = tex instanceof PIXI.Texture ? tex.baseTexture : tex;
+          baseTex.scaleMode = PIXI.SCALE_MODES.NEAREST;
+          const itemTex = tex instanceof PIXI.Texture ? tex : new PIXI.Texture(baseTex);
+
+          const sprite = new PIXI.Sprite(itemTex);
+          sprite.x = item.originX * CELL_SIZE;
+          sprite.y = item.originY * CELL_SIZE;
+          sprite.width = shapeW * CELL_SIZE;
+          sprite.height = shapeH * CELL_SIZE;
+          this.itemLayer.addChild(sprite);
+          continue;
+        } catch { /* fall through to placeholder */ }
+      }
+
+      // Fallback: colored cells
+      const color = 0xdd8844;
+      for (let sy = 0; sy < shapeH; sy++) {
+        for (let sx = 0; sx < shapeW; sx++) {
           if (!item.shape[sy][sx]) continue;
           const g = new PIXI.Graphics();
           g.beginFill(color);
@@ -204,10 +223,6 @@ export class MiningRenderer {
         sprite.y = y * CELL_SIZE;
         sprite.width = CELL_SIZE;
         sprite.height = CELL_SIZE;
-        // Depth 1 (cracked tan) is semi-transparent to show items beneath
-        if (cell.depth === 1) {
-          sprite.alpha = 0.8;
-        }
         this.gridLayer.addChild(sprite);
         this.cellSprites[y][x] = sprite;
       }
@@ -417,7 +432,6 @@ export class MiningRenderer {
       const sprite = this.cellSprites[y]?.[x];
       if (!sprite) continue;
       sprite.texture = this.#getWallTexture(newDepth);
-      sprite.alpha = newDepth === 1 ? 0.8 : 1;
     }
 
     // Iron hit effect
@@ -462,7 +476,6 @@ export class MiningRenderer {
         const sprite = this.cellSprites[cy]?.[cx];
         if (!sprite) continue;
         sprite.texture = this.#getWallTexture(newDepth);
-        sprite.alpha = newDepth === 1 ? 0.8 : 1;
       }
 
       for (const item of result.foundItems) {
