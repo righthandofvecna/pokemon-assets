@@ -185,5 +185,14 @@
     "TILE.TABS.puzzle": "Puzzle",
     "TOKEN.TABS.puzzle": "Puzzle",
     "PTR2E.ActorSheet.Buttons.perkList": "Open Perk List",
-    "TYPES.RegionBehavior.pokemon-assets.surf": "Surf Region"
+    "TYPES.RegionBehavior.pokemon-assets.surf": "Surf Region",
+    "Mining": {
+        "Title": "Mining",
+        "Collapsed": "{name}'s wall collapsed!",
+        "AllFound": "{name} found everything!",
+        "Found": "Found {found} of {total} items.",
+        "NothingFound": "Nothing was found.",
+        "ToolPick": "Pick",
+        "ToolHammer": "Hammer"
+    }
 }
