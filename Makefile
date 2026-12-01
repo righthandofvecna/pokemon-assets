@@ -27,4 +27,5 @@ unpack:
 sprites:
 	./venv/bin/python gen/move_and_rename_pmd.py
 	./venv/bin/python gen/crop_pmd.py
+	git add -A
 	./venv/bin/python generate_sprite_commit.py
