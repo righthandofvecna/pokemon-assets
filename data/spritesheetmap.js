@@ -7327,6 +7327,9 @@ export default
       "08XX/087X/0878.png": {
         "animationframes": 4
       },
+      "08XX/087X/0878s.png": {
+        "animationframes": 4
+      },
       "08XX/087X/0879.png": {
         "animationframes": 4
       },
@@ -7685,6 +7688,9 @@ export default
         "animationframes": 8
       },
       "09XX/093X/0933.png": {
+        "animationframes": 4
+      },
+      "09XX/093X/0933s.png": {
         "animationframes": 4
       },
       "09XX/093X/0934.png": {

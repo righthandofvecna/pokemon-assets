@@ -23,3 +23,8 @@ nextver:
 unpack:
 	npx fvtt package unpack --type Module --id pokemon-assets --out "packs/_source/scenes" --in packs -n scenes
 	npx fvtt package unpack --type Module --id pokemon-assets --out "packs/_source/macros" --in packs -n macros
+
+sprites:
+	./venv/bin/python gen/move_and_rename_pmd.py
+	./venv/bin/python gen/crop_pmd.py
+	./venv/bin/python generate_sprite_commit.py
