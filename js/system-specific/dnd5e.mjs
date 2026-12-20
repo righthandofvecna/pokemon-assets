@@ -277,6 +277,7 @@ export function register() {
   api.logic.CanUseSurf ??= HasMoveFunction("surf");
 
   api.logic.ActorCry ??= ActorCry;
+  api.logic.ActorSpeciesName ??= (actor)=>actor?.getFlag?.(MODULENAME, "originalName") ?? actor?.name ?? null;
   // api.logic.ActorShiny ??= (actor)=>actor?.system?.shiny ?? false;
 
   api.logic.isPokemon ??= (token)=>isActorPokemon(token?.actor);

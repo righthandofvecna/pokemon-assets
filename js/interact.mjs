@@ -1,4 +1,4 @@
-import { MODULENAME, DGANAME, sleep, isAdjacent, getGridDirectionFromAngle, getDirectionFromAngle } from "./utils.mjs";
+import { MODULENAME, DGANAME, getDirectionFromAngle, splitPokemonSyllables } from "./utils.mjs";
 import { UseFieldMove } from "./scripts.mjs";
 import * as socket from "./socket.mjs";
 
@@ -123,9 +123,65 @@ async function _checkForFishingRegion(region, entry, token) {
 }
 
 /* ------------------------------------------------------------------------- */
+/*                       Default Pokemon Interaction                         */
+/* ------------------------------------------------------------------------- */
+
+function _getPokemonDialogue(actor, fallbackName) {
+  const api = game.modules.get(MODULENAME)?.api;
+  const name = api?.logic?.ActorSpeciesName?.(actor) ?? actor?.name ?? fallbackName;
+  if (!name) return null;
+  const syllables = splitPokemonSyllables(name);
+  if (syllables.length === 0) return `${name}!`;
+  const chosen = syllables[Math.floor(Math.random() * syllables.length)];
+  return `${chosen}!`;
+}
+
+async function _checkForPokemonToken(facingDoc, token) {
+  const api = game.modules.get(MODULENAME)?.api;
+  if (!api?.logic?.isPokemon?.(facingDoc)) return false;
+
+  const dialogue = _getPokemonDialogue(facingDoc.actor, facingDoc.name);
+  if (!dialogue) return false;
+
+  const DGA = game.modules.get(DGANAME);
+  const { Interact, FooterDialogPrompt } = DGA?.api?.scripts ?? {};
+  if (!FooterDialogPrompt) return false;
+
+  const cry = api.logic.ActorCry?.(facingDoc.actor);
+  Interact?.(cry ? { sound: cry } : {});
+
+  const tObj = token.object;
+  const facingObj = facingDoc.object;
+  const hasFacingDir = facingObj && facingObj.direction !== undefined && tObj;
+  const oldDirection = hasFacingDir ? facingObj.direction : undefined;
+  if (hasFacingDir) {
+    const { x: tx, y: ty } = canvas.grid.getCenterPoint(tObj.center);
+    const { x: fx, y: fy } = canvas.grid.getCenterPoint(facingObj.center);
+    facingObj.direction = getDirectionFromAngle((Math.atan2(fy - ty, fx - tx) * 180 / Math.PI) + 90);
+  }
+
+  try {
+    await FooterDialogPrompt({
+      title: facingDoc.name,
+      content: `<p>${dialogue}</p>`,
+    });
+  } finally {
+    if (hasFacingDir) {
+      facingObj.direction = oldDirection;
+    }
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------------- */
 
 export function registerAfterDependencies() {
   const DGA = game.modules.get(DGANAME);
+  DGA.api.tokenInteractions ??= {};
+  DGA.api.tokenInteractions["pokemon"] = {
+    eligible: () => true,
+    callback: _checkForPokemonToken,
+  };
   DGA.api.tileInteractions["pushable"] = {
     eligible: (token) => !!_hasFieldMove(token, "CanUseStrength", "Strength"),
     callback: _checkForTile(`${DGANAME}.pushable`, "CanUseStrength", "Strength", "_pushing"),

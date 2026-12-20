@@ -608,6 +608,17 @@ function fixLockAndKey() {
 }
 
 
+function ActorSpeciesName(actor) {
+  const species = actor?.itemTypes?.species?.[0];
+  let name = species?.name ?? actor?.name ?? null;
+  if (!name) return null;
+  const form = actor?.system?.form || species?.system?.form || "";
+  if (form && name.toLowerCase().endsWith(form.toLowerCase())) {
+    name = name.slice(0, -form.length - 1).trim();
+  }
+  return name.trim();
+}
+
 export function register() {
   Hooks.on("createChatMessage", OnCreateChatMessage);
   Hooks.on("preCreateActor", OnPreCreateActor);
@@ -671,6 +682,7 @@ export function register() {
   module.api.logic.CanUseSurf ??= HasMoveFunction("surf");
 
   module.api.logic.ActorCry ??= ActorCry;
+  module.api.logic.ActorSpeciesName ??= ActorSpeciesName;
   module.api.logic.ActorShiny ??= (actor)=>actor?.system?.shiny;
   module.api.logic.IsUncatchable ??= IsUncatchable;
   module.api.logic.IsAlpha ??= (actor)=>actor?.items?.contents?.some(i=>["alpha-pokemon"].includes(i.system.slug)) ?? false;

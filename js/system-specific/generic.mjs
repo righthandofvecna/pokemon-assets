@@ -65,6 +65,7 @@ export function register() {
   api.logic.GetSummonSource ??= async (token) => null; // no trainer by default (wild)
 
   api.logic.ActorCry ??= (actor)=>null;
+  api.logic.ActorSpeciesName ??= (actor)=>actor?.name ?? null;
   api.logic.ActorCatchable ??= (actor)=>true;
   api.logic.ActorCatchKey ??= (actor)=>null;
   api.logic.ActorCaught ??= null;
