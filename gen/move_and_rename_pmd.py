@@ -169,6 +169,7 @@ def main():
             "Sky",
             "Origin",
             "Primal",
+            "Eternamax",
             "Speed",
             "Defense",
             "Attack",
@@ -183,6 +184,7 @@ def main():
             "Zen",
             "Crowned",
             "Crowned_Sword",
+            "Crowned_Shield",
             "Neutral",
             "Original",
             "Noice",
@@ -231,6 +233,12 @@ def main():
         # wormadam formes
         for t in ("Trash", "Sand", ):
             processVariant(t, f"_{t}")
+
+        # oricorio formes
+        for t in ("Baile", "Sensu"):
+            processVariant(t, f"_{t}")
+        processVariant("Pa_U", "_Pau")
+        processVariant("Pom-Pom", "_PomPom")
         
         # directional shellos formes
         processVariant("East", f"_East")
@@ -385,6 +393,9 @@ def main():
         processVariant("Hearthflame_Mask", "_HearthflameOn")
         processVariant("Cornerstone", "_Cornerstone")
         processVariant("Cornerstone_Mask", "_CornerstoneOn")
+
+        # 1024
+        processVariant("Terastal", "_Terastal")
 
         for fileName, original in toCopy.items():
             newFilePath = os.path.join(newDirpath, fileName)

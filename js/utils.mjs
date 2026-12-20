@@ -1,5 +1,7 @@
 
 export const MODULENAME = "pokemon-assets";
+export const DATNAME = "dylans-animated-tokens";
+export const DGANAME = "dylans-general-automations";
 
 export const MYSTERY_MAN = "icons/svg/mystery-man.svg";
 
@@ -159,4 +161,104 @@ export function getGridDirectionFromAngle(angle) {
 		case 6: return CONST.MOVEMENT_DIRECTIONS.RIGHT;
 		case 7: return CONST.MOVEMENT_DIRECTIONS.DOWN_RIGHT;
 	}
+}
+
+/* ------------------------------------------------------------------------- */
+/*                       Pokemon Syllable Splitting                          */
+/* ------------------------------------------------------------------------- */
+
+const POKEMON_DIALOGUE_EXCEPTIONS = {
+  archeops: ["Arche", "Ops"],
+  beheeyem: ["Behee", "Yem"],
+  chesnaught: ["Ches", "Naught"],
+  espathra: ["Espa", "Thra"],
+  floette: ["Flo", "Ette"],
+  "hakamo-o": ["Haka", "Mo"],
+  hariyama: ["Hari", "Yama"],
+  "jangmo-o": ["Jang", "Mo"],
+  "kommo-o": ["Kom", "Mo"],
+  kricketot: ["Kricke", "Tot"],
+  kricketune: ["Kricke", "Tune"],
+  magearna: ["Mage", "Arna"],
+  meloetta: ["Melo", "Etta"],
+  musharna: ["Mu", "Sharna"],
+  necrozma: ["Necroz", "Ma"],
+  oinkologne: ["Oink", "Ologne"],
+  orbeetle: ["Or", "Beetle"],
+  "porygon-z": ["Pory", "Gon"],
+  squawkabilly: ["Squawka", "Billy"],
+  squirtle: ["Squirtle"],
+  thwackey: ["Thwack", "Ey"],
+  treecko: ["Tree", "Ko"],
+  voltorb: ["Volt", "Orb"],
+};
+
+const ONSET_DIGRAPHS = new Set([
+  "ch", "sh", "th", "ph", "wh", "tw", "tr", "br", "cr", "dr", "fr", "gr", "pr",
+  "bl", "cl", "fl", "gl", "pl", "sl", "sp", "st", "sk", "sm", "sn", "sw", "qu",
+  "sc", "wr",
+]);
+
+function _splitWordSyllables(word) {
+  const vowels = [...word.matchAll(/[aeiouy]+/gi)].map(m => [m.index, m.index + m[0].length]);
+  // Drop trailing silent "e" (keeps "-tle", "-dle", etc. attached)
+  if (vowels.length >= 2 && vowels.at(-1)[1] === word.length && /^e$/i.test(word.slice(...vowels.at(-1)))) {
+    vowels.pop();
+  }
+  if (word.length <= 3 || vowels.length <= 1) return [word];
+
+  const splits = [0];
+  for (let i = 0; i < vowels.length - 1; i++) {
+    const cStart = vowels[i][1];
+    const cEnd = vowels[i + 1][0];
+    const cluster = word.slice(cStart, cEnd).toLowerCase();
+    if (cluster.length <= 1) splits.push(cStart);
+    else if (cluster.length === 2) splits.push(ONSET_DIGRAPHS.has(cluster) ? cStart : cStart + 1);
+    else splits.push(ONSET_DIGRAPHS.has(cluster.slice(-2)) ? cEnd - 2 : cEnd - 1);
+  }
+  splits.push(word.length);
+
+  const parts = splits.slice(0, -1).map((s, i) => word.slice(s, splits[i + 1])).filter(Boolean);
+
+  // Merge tiny chunks (<= 2 chars) into the shorter neighbor so e.g.
+  // "Pi" + "ka" -> "Pika", "Bul" + "ba" + "saur" -> "Bulba" + "saur"
+  const merged = [];
+  for (let i = 0; i < parts.length; i++) {
+    const cur = parts[i];
+    if (cur.length <= 2) {
+      const prev = merged.length > 0 ? merged.at(-1) : null;
+      const next = i + 1 < parts.length ? parts[i + 1] : null;
+      if (next && next.length <= 2) {
+        merged.push(cur + parts[++i]);
+      } else if (prev && (!next || prev.length <= next.length)) {
+        merged[merged.length - 1] += cur;
+      } else if (next) {
+        parts[i + 1] = cur + next;
+      } else {
+        merged.push(cur);
+      }
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
+export function splitPokemonSyllables(name) {
+  if (!name || typeof name !== "string") return [];
+  const cleaned = name
+    .replace(/^(Alolan|Galarian|Hisuian|Paldean|Mega X|Mega Y|Mega)\s+/i, "")
+    .trim();
+  if (!cleaned) return [];
+
+  const exception = POKEMON_DIALOGUE_EXCEPTIONS[cleaned.toLowerCase()];
+  if (exception) return exception;
+
+  const parts = cleaned
+    .split(/[\s-]+/)
+    .filter(w => w && !w.endsWith("."))
+    .flatMap(_splitWordSyllables)
+    .filter(p => /[a-z0-9]/i.test(p));
+
+  return parts.map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase());
 }

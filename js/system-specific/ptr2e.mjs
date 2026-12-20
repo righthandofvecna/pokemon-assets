@@ -1,7 +1,6 @@
-import { early_isGM, sleep, tokenScene, MODULENAME } from "../utils.mjs";
+import { early_isGM, sleep, tokenScene, MODULENAME, DATNAME } from "../utils.mjs";
 import { PokemonSheets } from "../pokemon-sheets.mjs"; 
 import { _getTokenChangesForSpritesheet } from "../actor.mjs";
-import { RefreshTokenIndicators } from "../scripts.mjs";
 import { default as SPECIAL_CRIES } from "../../data/cries.js";
 
 import * as ptr2eSheet from "./ptr2e/sheet.mjs";
@@ -129,10 +128,7 @@ async function RegenerateActorTokenImg(actor) {
   if (actor.img.startsWith("modules/pokemon-assets/img/trainers-profile/")) {
     const trainerImg = `modules/pokemon-assets/img/trainers-overworld/${actor.img.substring(44)}`;
     if (PokemonSheets.hasSheetSettings(trainerImg)) {
-      return {
-        "texture.src": trainerImg,
-        ..._getTokenChangesForSpritesheet(trainerImg),
-      }
+        return _getTokenChangesForSpritesheet(trainerImg);
     }
   }
 
@@ -150,15 +146,12 @@ async function RegenerateActorTokenImg(actor) {
   );
   const src = tokenResolver?.result ?? null;
   if (!src || src == "icons/svg/mystery-man.svg") return;
-  return {
-    "texture.src": src,
-    ..._getTokenChangesForSpritesheet(src),
-  }
+  return _getTokenChangesForSpritesheet(src);
 }
 
 
 function OnPreCreateToken(token, tokenData) {
-  let src = tokenData?.texture?.src ?? token?.texture?.src;
+  let src = token?.flags?.[DATNAME]?.sheetsrc ?? tokenData?.flags?.[DATNAME]?.sheetsrc ?? tokenData?.texture?.src ?? token?.texture?.src;
   if (!src || !PokemonSheets.hasSheetSettings(src)) return;
 
   const updates = _getTokenChangesForSpritesheet(src);
@@ -192,7 +185,7 @@ function OnPreCreateActor(actor, data) {
     img: `modules/pokemon-assets/img/trainers-profile/${img}`,
     prototypeToken: _getTokenChangesForSpritesheet(`modules/pokemon-assets/img/trainers-overworld/${img}`),
   }
-  if (updates.prototypeToken?.flags?.[MODULENAME]?.spritesheet && game.settings.get(MODULENAME, "trainersAlwaysOneGridSpace")) {
+  if (updates.prototypeToken?.flags?.[DATNAME]?.spritesheet && game.settings.get(MODULENAME, "trainersAlwaysOneGridSpace")) {
     updates.prototypeToken.flags.ptr2e ??= {};
     updates.prototypeToken.flags.ptr2e.linkToActorSize = false;
   }
@@ -258,6 +251,23 @@ await game.modules.get("pokemon-assets")?.api?.scripts?.PokemonComputer(...argum
  * Returns a function which takes in an actor and returns a boolean, true if the actor has the given move
  * @param {string} slug 
  */
+/**
+ * Update the ownership of the given pokemon and assign it to the trainer's party
+ */
+async function AssignPokemonToActor(pokemon, actor) {
+  if (!pokemon || !actor) return;
+  const ownership = foundry.utils.deepClone(pokemon.ownership);
+  for (const playerId of Object.keys(actor.ownership)) {
+    ownership[playerId] = Math.max(ownership[playerId] ?? 0, actor.ownership[playerId]);
+  }
+  const folder = actor.system?.party?.ownerOf ?? actor.folder?.id ?? null;
+  await pokemon.update({
+    ownership,
+    "system.party.partyMemberOf": folder,
+    folder: folder,
+  });
+}
+
 function HasMoveFunction(slug) {
   /**
    * Returns whether or not the actor can use the move "slug"
@@ -274,7 +284,7 @@ function HasMoveFunction(slug) {
  * @param {*} actor 
  * @returns the path to the cry file
  */
-async function ActorCry(actor) {
+function ActorCry(actor) {
   if (!actor) return null;
 
   const dn = actor.species?.number;
@@ -374,7 +384,7 @@ function ActorCaught(actor) {
 function OnUpdateActor(actor, update) {
   if (!game.user.isActiveGM) return;
   if (update?.system?.details?.dex === undefined) return;
-  RefreshTokenIndicators();
+  game.modules.get(DATNAME).api.RefreshTokenIndicators();
 }
 
 
@@ -431,7 +441,7 @@ function TokenAlterations_apply(wrapped, ...args) {
 
   // if not, disable spritesheet processing
   this.actor.synthetics.tokenOverrides.flags ??= {};
-  this.actor.synthetics.tokenOverrides.flags[MODULENAME] ??= { spritesheet: false };
+  this.actor.synthetics.tokenOverrides.flags[DATNAME] ??= { spritesheet: false };
   this.actor.synthetics.tokenOverrides.lockRotation ??= true; // force lock rotation
 }
 
@@ -455,15 +465,16 @@ function TokenDocument_prepareDerivedData(wrapped, ...args) {
   // check if we need a redraw
   let needsRedraw = false;
   needsRedraw ||= this.texture.src !== (this._cachedSettings?.src ?? this.texture.src);
-  const moduleFlags = this.flags?.[MODULENAME] ?? {};
+  const moduleFlags = this.flags?.[DATNAME] ?? {};
 
   needsRedraw ||= moduleFlags.spritesheet !== (this._cachedSettings?.spritesheet ?? moduleFlags.spritesheet);
+  needsRedraw ||= moduleFlags.sheetsrc !== (this._cachedSettings?.sheetsrc ?? moduleFlags.sheetsrc);
   needsRedraw ||= moduleFlags.sheetstyle !== (this._cachedSettings?.sheetstyle ?? moduleFlags.sheetstyle);
   needsRedraw ||= moduleFlags.animationframes !== (this._cachedSettings?.animationframes ?? moduleFlags.animationframes);
   needsRedraw ||= moduleFlags.separateidle !== (this._cachedSettings?.separateidle ?? moduleFlags.separateidle);
 
   this._cachedSettings = {
-    src: this.texture.src,
+    sheetsrc: moduleFlags.src,
     spritesheet: moduleFlags.spritesheet,
     sheetstyle: moduleFlags.sheetstyle,
     animationframes: moduleFlags.animationframes,
@@ -479,6 +490,19 @@ function TokenDocument_prepareDerivedData(wrapped, ...args) {
   }
 }
 
+
+function ActorSpeciesName(actor) {
+  const species = actor?.itemTypes?.species?.[0];
+  let name = species?.name ?? actor?.name ?? null;
+  if (!name) return null;
+  const form = actor?.species?.form || species?.system?.form || "";
+  if (form) {
+    const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    name = name.replace(new RegExp(`[-\\s]+${escaped}$`, "i"), "");
+  }
+  name = name.replace(/-(alolan|galarian|hisuian|paldean)$/i, "");
+  return name.trim();
+}
 
 export function register() {
   if (early_isGM) {
@@ -497,8 +521,8 @@ export function register() {
   const module = game.modules.get(MODULENAME);
   module.api ??= {};
   const api = module.api;
-  api.controls = {
-    ...(module.api.controls ?? {}),
+  api.regionScripts = {
+    ...(module.api.regionScripts ?? {}),
     "pokemonComputer": {
       "label": "Pokemon Computer",
       "callback": PokemonComputer,
@@ -543,6 +567,7 @@ export function register() {
   api.logic.CanUseSurf ??= HasMoveFunction("surf");
 
   api.logic.ActorCry ??= ActorCry;
+  api.logic.ActorSpeciesName ??= ActorSpeciesName;
   api.logic.ActorCatchable ??= ActorCatchable;
   api.logic.ActorCatchKey ??= ActorCatchKey;
   api.logic.ActorCaught ??= ActorCaught;
@@ -552,6 +577,7 @@ export function register() {
   api.scripts ??= {};
   api.scripts.HasMoveFunction ??= HasMoveFunction;
   api.scripts.RegenerateActorTokenImg ??= RegenerateActorTokenImg;
+  api.scripts.AssignPokemonToActor ??= AssignPokemonToActor;
 
   ptr2eSheet.register();
   ptr2eFixes.register();

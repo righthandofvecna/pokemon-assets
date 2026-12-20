@@ -60,10 +60,7 @@ async function RegenerateActorTokenImg(actor) {
   if (actor.img.startsWith("modules/pokemon-assets/img/trainers-profile/")) {
     const trainerImg = `modules/pokemon-assets/img/trainers-overworld/${actor.img.substring(44)}`;
     if (PokemonSheets.hasSheetSettings(trainerImg)) {
-      return {
-        "texture.src": trainerImg,
-        ..._getTokenChangesForSpritesheet(trainerImg),
-      }
+      return _getTokenChangesForSpritesheet(trainerImg);
     }
   }
 }
@@ -152,7 +149,7 @@ function OnUpdateActor(actor, updates, options) {
  * @param {*} actor 
  * @returns the path to the cry file
  */
-async function ActorCry(actor) {
+function ActorCry(actor) {
   if (!actor) return null;
 
   const dn = getPokedexId(actor);
@@ -236,6 +233,21 @@ function GetParty(actor) {
 }
 
 
+/**
+ * Update the ownership of the given pokemon and assign it to the trainer
+ */
+async function AssignPokemonToActor(pokemon, actor) {
+  if (!pokemon || !actor) return;
+  const ownership = foundry.utils.deepClone(pokemon.ownership);
+  for (const playerId of Object.keys(actor.ownership)) {
+    ownership[playerId] = Math.max(ownership[playerId] ?? 0, actor.ownership[playerId]);
+  }
+  await pokemon.update({
+    ownership,
+    "flags.dnd5e.trainer": actor.uuid,
+  });
+}
+
 export function register() {
   Hooks.on("preCreateToken", OnPreCreateToken);
   Hooks.on("preCreateActor", OnPreCreateActor);
@@ -246,8 +258,8 @@ export function register() {
   module.api ??= {};
   const api = module.api;
 
-  // api.controls = {
-  //   ...(module.api.controls ?? {}),
+  // api.regionScripts = {
+  //   ...(module.api.regionScripts ?? {}),
   //   "pokemonCenter": {
   //     "label": "Pokemon Center",
   //     "callback": PokemonCenter,
@@ -265,6 +277,7 @@ export function register() {
   api.logic.CanUseSurf ??= HasMoveFunction("surf");
 
   api.logic.ActorCry ??= ActorCry;
+  api.logic.ActorSpeciesName ??= (actor)=>actor?.getFlag?.(MODULENAME, "originalName") ?? actor?.name ?? null;
   // api.logic.ActorShiny ??= (actor)=>actor?.system?.shiny ?? false;
 
   api.logic.isPokemon ??= (token)=>isActorPokemon(token?.actor);
@@ -281,6 +294,7 @@ export function register() {
   api.scripts ??= {};
   api.scripts.HasMoveFunction ??= HasMoveFunction;
   api.scripts.RegenerateActorTokenImg ??= RegenerateActorTokenImg;
+  api.scripts.AssignPokemonToActor ??= AssignPokemonToActor;
 
   CONFIG.DND5E.characterFlags.pokeball = {
     name: "Pokeball",

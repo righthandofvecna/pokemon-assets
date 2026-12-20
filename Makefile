@@ -1,10 +1,12 @@
 
+.PHONY: ver release nextver unpack
+
 ver:
 	echo "export const VERSION = \""$$(jq -r ".version" module.json)"\";" > js/version.mjs
 
 release: ver
 	npx esbuild js/main.mjs --bundle --minify --outfile=pokemon-assets.js
-	zip module.zip -r audio fonts img lang templates css/main.css pokemon-assets.js module.json
+	zip module.zip -r audio fonts img lang templates css/main.css packs/scenes packs/macros pokemon-assets.js module.json
 	rm pokemon-assets.js
 	echo "import * as main from './js/main.mjs';" > pokemon-assets.js
 
@@ -17,3 +19,13 @@ nextver:
 	echo "export const VERSION = \""$$(jq -r ".version" module.json)"\";" > js/version.mjs
   # create new branch with version name
 	git checkout -b v$$(jq -r ".version" module.json)-branch
+
+unpack:
+	npx fvtt package unpack --type Module --id pokemon-assets --out "packs/_source/scenes" --in packs -n scenes
+	npx fvtt package unpack --type Module --id pokemon-assets --out "packs/_source/macros" --in packs -n macros
+
+sprites:
+	./venv/bin/python gen/move_and_rename_pmd.py
+	./venv/bin/python gen/crop_pmd.py
+	git add -A
+	./venv/bin/python generate_sprite_commit.py

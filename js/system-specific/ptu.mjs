@@ -1,4 +1,4 @@
-import { isTheGM, tokenScene, MODULENAME } from "../utils.mjs";
+import { isTheGM, tokenScene, MODULENAME, DATNAME } from "../utils.mjs";
 import { PokemonSheets } from "../pokemon-sheets.mjs"; 
 import { _getTokenChangesForSpritesheet } from "../actor.mjs";
 import { default as SPECIAL_CRIES } from "../../data/cries.js";
@@ -194,8 +194,8 @@ function OnCreateToken(token, options) {
     // check if the 'ptu' flag is set
     if (!token.flags.ptu) return;
   
-    // check that the pokemon-assets flags are not set
-    if (token.flags[MODULENAME] !== undefined) return;
+    // check that the DAT flags are not set
+    if (token.flags[DATNAME] !== undefined) return;
   
     const species = actor.itemTypes.species?.at(0);
     if (!species) return;
@@ -213,10 +213,7 @@ async function RegenerateActorTokenImg(actor) {
   if (actor.img.startsWith("modules/pokemon-assets/img/trainers-profile/")) {
     const trainerImg = `modules/pokemon-assets/img/trainers-overworld/${actor.img.substring(44)}`;
     if (PokemonSheets.hasSheetSettings(trainerImg)) {
-      return {
-        "texture.src": trainerImg,
-        ..._getTokenChangesForSpritesheet(trainerImg),
-      }
+      return _getTokenChangesForSpritesheet(trainerImg);
     }
   }
 
@@ -267,7 +264,7 @@ function OnCreateItem(species, metadata, userId) {
  * @param {*} actor 
  * @returns the path to the cry file
  */
-async function ActorCry(actor) {
+function ActorCry(actor) {
   const species = actor?.species;
   if (!actor || !species) return null;
 
@@ -354,26 +351,34 @@ function ExtendTokenImageRuleElement() {
       super.afterPrepareData(...args);
       if (!this.test()) return;
 
+      if (!this.value) return;
+
       if (this.spritesheet === true) {
         this.actor.synthetics.tokenOverrides.flags ??= {};
-        this.actor.synthetics.tokenOverrides.flags[MODULENAME] ??= {};
-        this.actor.synthetics.tokenOverrides.flags[MODULENAME].spritesheet = true;
+        this.actor.synthetics.tokenOverrides.flags[DATNAME] ??= {};
+        this.actor.synthetics.tokenOverrides.flags[DATNAME].spritesheet = true;
         if (this.sheetstyle !== undefined) {
-          this.actor.synthetics.tokenOverrides.flags[MODULENAME].sheetstyle = this.sheetstyle;
+          this.actor.synthetics.tokenOverrides.flags[DATNAME].sheetstyle = this.sheetstyle;
         }
         if (this.animationframes !== undefined) {
-          this.actor.synthetics.tokenOverrides.flags[MODULENAME].animationframes = this.animationframes;
+          this.actor.synthetics.tokenOverrides.flags[DATNAME].animationframes = this.animationframes;
         }
         if (this.separateidle !== undefined) {
-          this.actor.synthetics.tokenOverrides.flags[MODULENAME].separateidle = this.separateidle;
+          this.actor.synthetics.tokenOverrides.flags[DATNAME].separateidle = this.separateidle;
         }
+        return;
+      }
+
+      // if we're updating the texture to something defined in pokemon-assets, do that
+      if (PokemonSheets.hasSheetSettings(this.value)) {
+        this.actor.synthetics.tokenOverrides = foundry.utils.mergeObject(this.actor.synthetics.tokenOverrides, _getTokenChangesForSpritesheet(this.value));
         return;
       }
 
       if (game.settings.get(MODULENAME, "autoOverrideMegaEvolutionSprite")) {
         // check if this is a mega evolution that we have a sprite for
         const foundMegaEvo = (()=>{
-          const basename = this.value.substring(this.value.lastIndexOf("/")+1, this.value.lastIndexOf("."));
+          const basename = this.value?.substring(this.value.lastIndexOf("/")+1, this.value.lastIndexOf("."));
           if (!basename) return false;
 
           const alternateForm = basename.substring(basename.indexOf("_")+1);
@@ -384,7 +389,7 @@ function ExtendTokenImageRuleElement() {
 
           const actorUpdates = _getPrototypeTokenUpdates(this.actor, species, alternateForm);
           const updates = foundry.utils.expandObject(actorUpdates)?.prototypeToken ?? {};
-          if (!updates.texture) return false;
+          if (!updates.texture && !updates.flags?.[DATNAME]?.sheetsrc) return false;
 
           this.actor.synthetics.tokenOverrides = foundry.utils.mergeObject(this.actor.synthetics.tokenOverrides, updates);
           return true;
@@ -394,7 +399,7 @@ function ExtendTokenImageRuleElement() {
 
       // if not, disable spritesheet processing
       this.actor.synthetics.tokenOverrides.flags ??= {};
-      this.actor.synthetics.tokenOverrides.flags[MODULENAME] ??= { spritesheet: false };
+      this.actor.synthetics.tokenOverrides.flags[DATNAME] ??= { spritesheet: false };
       this.actor.synthetics.tokenOverrides.rotation ??= 0; // force rotation to be 0
     }
   }
@@ -416,14 +421,14 @@ function PTUTokenDocument_prepareDerivedData(wrapped, ...args) {
     this.flags = foundry.utils.mergeObject(this.flags, tokenOverrides.flags);
 
     // if the sheetstyle is trainer3, animationframes needs to be 3
-    if (this.flags[MODULENAME]?.sheetstyle === "trainer3") {
-      this.flags[MODULENAME].animationframes = 3;
+    if (this.flags[DATNAME]?.sheetstyle === "trainer3") {
+      this.flags[DATNAME].animationframes = 3;
     };
 
     // check against the current flags to see if we need to redraw
     if (this._cachedFlags) {
-      for (const key of ["spritesheet", "sheetstyle", "animationframes", "idleframe"]) {
-        needsRedraw ||= this.flags?.[MODULENAME]?.[key] != this._cachedFlags?.[MODULENAME]?.[key];
+      for (const key of ["spritesheet", "sheetsrc", "sheetstyle", "animationframes", "idleframe"]) {
+        needsRedraw ||= this.flags?.[DATNAME]?.[key] != this._cachedFlags?.[DATNAME]?.[key];
       }
     }
     this._cachedFlags = foundry.utils.deepClone(this.flags);
@@ -479,6 +484,12 @@ await game.modules.get("pokemon-assets")?.api?.scripts?.PokemonComputer(...argum
   return;
 }
 
+function _getPartyFolder(actor) {
+  const trainerFolder = actor.folder;
+  if (!trainerFolder) return null;
+  return trainerFolder.children.find(folder => folder.folder.name == "Party")?.folder ?? game.folders.find(folder => folder.name == "Party" && folder._source.folder == trainerFolder.id) ?? null;
+}
+
 /**
  * Gets all the party members of the given actor
  * @param {PTUActor} actor 
@@ -486,7 +497,7 @@ await game.modules.get("pokemon-assets")?.api?.scripts?.PokemonComputer(...argum
 function GetParty(actor) {
   const trainerFolder = actor.folder;
   if (!trainerFolder) return [actor];
-  const party = trainerFolder.children.find(folder => folder.folder.name == "Party")?.folder ?? game.folders.find(folder => folder.name == "Party" && folder._source.folder == trainerFolder.id);
+  const party = _getPartyFolder(actor);
 
   // If the trainer has a party folder, get the pokemon from the folder
   if (party) {
@@ -498,6 +509,26 @@ function GetParty(actor) {
     pkmn.type == "pokemon" &&
     pkmn.flags?.ptu?.party?.trainer == actor.id &&
     !pkmn.flags?.ptu?.party?.boxed)];
+}
+
+/**
+ * Update the ownership of the given pokemon to match the ownership of the given actor, and set the "trainer" flag to the actor's id
+ */
+async function AssignPokemonToActor(pokemon, actor) {
+  if (!pokemon || !actor) return;
+  // upgrade ownership of pokemon to the same as actor
+  const ownership = foundry.utils.deepClone(pokemon.ownership);
+  for (const playerId of Object.keys(actor.ownership)) {
+    ownership[playerId] = Math.max(ownership[playerId] ?? 0, actor.ownership[playerId]);
+  }
+  const folder = _getPartyFolder(actor);
+  const update = {
+    ownership,
+    "flags.ptu.party.trainer": actor.id,
+    "flags.ptu.party.boxed": false,
+    folder: folder ? folder.id : null,
+  }
+  await pokemon.update(update);
 }
 
 /**
@@ -517,6 +548,53 @@ function HasMoveFunction(slug) {
 
 
 
+/**
+ * Get whether the actor is uncatchable because it has a second+ health bar that isn't depleted.
+ * @param {Actor} actor
+ */
+function IsUncatchable(actor) {
+  // uncatchable if a second+ health bar is configured on the token and not depleted
+  return actor?.system?.boss?.is && actor?.system?.boss?.bars > 0;
+}
+
+
+/**
+ * Award items, deduplicating items that can be deduplicated
+ * @returns 
+ */
+async function AwardItems(actor, items) {
+  if (!actor || !items || !Array.isArray(items)) return;
+  if (!(items instanceof Array)) items = [items];
+  // deduplicate by compendiumSource
+  const deduplicated = {}
+  const deduplicatedCount = {};
+  for (const item of items) {
+    const key = item._stats?.compendiumSource ?? `${item.id}`;
+    if (!deduplicatedCount[key]) {
+      deduplicated[key] = item;
+      deduplicatedCount[key] = 1;
+    } else {
+      deduplicatedCount[key]++;
+    }
+  }
+  
+  const itemUpdates = [];
+  const itemCreates = [];
+  for (const key of Object.keys(deduplicated)) {
+    const item = deduplicated[key];
+    const existingItem = actor.getStackableItem?.(item) ?? null;
+    if (existingItem) {
+      itemUpdates.push({ _id: existingItem.id, "system.quantity": (deduplicatedCount[key] * (item?.system?.quantity || 1)) + (existingItem?.system?.quantity ?? 1) });
+    } else {
+      item.system.quantity = deduplicatedCount[key];
+      itemCreates.push(item);
+    }
+  }
+  if (itemCreates.length > 0) await actor.createEmbeddedDocuments("Item", itemCreates);
+  if (itemUpdates.length > 0) await actor.updateEmbeddedDocuments("Item", itemUpdates);
+}
+
+
 function fixLockAndKey() {
   if (!game.modules.get("LocknKey")?.active) return;
   Hooks.on("ready", ()=> {
@@ -529,6 +607,17 @@ function fixLockAndKey() {
   });
 }
 
+
+function ActorSpeciesName(actor) {
+  const species = actor?.itemTypes?.species?.[0];
+  let name = species?.name ?? actor?.name ?? null;
+  if (!name) return null;
+  const form = actor?.system?.form || species?.system?.form || "";
+  if (form && name.toLowerCase().endsWith(form.toLowerCase())) {
+    name = name.slice(0, -form.length - 1).trim();
+  }
+  return name.trim();
+}
 
 export function register() {
   Hooks.on("createChatMessage", OnCreateChatMessage);
@@ -544,8 +633,8 @@ export function register() {
 
   const module = game.modules.get(MODULENAME);
   module.api ??= {};
-  module.api.controls = {
-    ...(module.api.controls ?? {}),
+  module.api.regionScripts = {
+    ...(module.api.regionScripts ?? {}),
     "pokemonComputer": {
       "label": "Pokemon Computer",
       "callback": PokemonComputer,
@@ -554,18 +643,21 @@ export function register() {
 
   module.api.logic ??= {};
   module.api.logic.HealParty ??= async (actors) => {
-    const actorUpdates = [];
-    for (const actor of actors) {
-      if (!actor) continue;
-      actorUpdates.push({
-        "_id": actor.id,
-        "system.health.value": actor.system.health.total,
-        "system.health.injuries": Math.max(0, actor.system.health.injuries - 3)
-      });
-      await actor.deleteEmbeddedDocuments("Item", actor.items.filter(i=>i.type === "condition" && !i.isGranted).map(i => i.id));
-    }
-    if (actorUpdates.length > 0) {
-      await Actor.updateDocuments(actorUpdates);
+    if (game.ptu?.macros?.applyRest) game.ptu.macros.applyRest(8, true, actors);
+    else {
+      const actorUpdates = [];
+      for (const actor of actors) {
+        if (!actor) continue;
+        await actor.deleteEmbeddedDocuments("Item", actor.items.filter(i=>i.type === "condition" && !i.isGranted).map(i => i.id));
+        actorUpdates.push({
+          "_id": actor.id,
+          "system.health.value": actor.system.health.total,
+          "system.health.injuries": Math.max(0, actor.system.health.injuries - 3)
+        });
+      }
+      if (actorUpdates.length > 0) {
+        await Actor.updateDocuments(actorUpdates);
+      }
     }
   };
   module.api.logic.GetSummonSource ??= async (token) => {
@@ -590,13 +682,33 @@ export function register() {
   module.api.logic.CanUseSurf ??= HasMoveFunction("surf");
 
   module.api.logic.ActorCry ??= ActorCry;
+  module.api.logic.ActorSpeciesName ??= ActorSpeciesName;
   module.api.logic.ActorShiny ??= (actor)=>actor?.system?.shiny;
+  module.api.logic.IsUncatchable ??= IsUncatchable;
+  module.api.logic.IsAlpha ??= (actor)=>actor?.items?.contents?.some(i=>["alpha-pokemon"].includes(i.system.slug)) ?? false;
 
   module.api.logic.isPokemon ??= (token)=>token?.actor?.type === "pokemon";
+
+  // Register per-system fishing defaults.
+  // Replace the UUID values with the actual compendium UUIDs for PTU rods and tables.
+  module.api.logic.fishingDefaults = {
+    rodTables: [
+      { rodUuid: "Compendium.ptu.items.Item.quJEcLDXKQxNL8Ov", tableUuid: "Compendium.ptu.rolltables.RollTable.zjTrDSr3fyDXBxW4" },
+      { rodUuid: "Compendium.ptu.items.Item.7TrnYWHd3gnwtOYK", tableUuid: "Compendium.ptu.rolltables.RollTable.TfCBUSHPSRZilbip" },
+      { rodUuid: "Compendium.ptu.items.Item.eLoWPRzahOnCq1jB", tableUuid: "Compendium.ptu.rolltables.RollTable.TpeVUMRq2iRXInaA" },
+    ],
+    cooldownSeconds: 0,
+    noBiteChance: 50,
+    gracePeriodSeconds: 5,
+  };
+
+  module.api.logic.CanTokenMoveThrough = (movingToken, blockingToken)=>movingToken?.actor?.flags?.ptu?.rollOptions?.movement?.["self:unconstrained-movement"] ?? false;
 
   module.api.scripts ??= {};
   module.api.scripts.HasMoveFunction ??= HasMoveFunction;
   module.api.scripts.RegenerateActorTokenImg ??= RegenerateActorTokenImg;
+  module.api.scripts.AwardItems ??= AwardItems;
+  module.api.scripts.AssignPokemonToActor ??= AssignPokemonToActor;
 
   try {
     fixLockAndKey();

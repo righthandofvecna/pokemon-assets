@@ -1,9 +1,7 @@
 
-import { isTheGM, MODULENAME, sleep, snapToGrid, tokenScene, centerTokenMovement } from "./utils.mjs";
-import { VolumeSettings } from "./settings.mjs";
+import { isTheGM, MODULENAME, DGANAME, DATNAME, sleep, snapToGrid, tokenScene, centerTokenMovement } from "./utils.mjs";
 import * as socket from "./socket.mjs";
-import { getAllFollowing } from "./module-compatibility/follow-me.mjs";
-import { PokemonPrompt, PokemonConfirm } from "./dialog.mjs";
+import { PokemonSheets } from "./pokemon-sheets.mjs";
 
 /**
  * Run when a Pokemon Center is triggered.
@@ -14,9 +12,12 @@ async function PokemonCenter(nurse, doHeal) {
   const music = game.scenes.active?.playlistSound?.sound;
   let volume = music?.volume ?? 1;
 
+  const { Interact, FooterDialogPrompt, FooterDialogConfirm } = game.modules.get(DGANAME)?.api?.scripts ?? {};
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
+
   const talk = async function(text, ms=1500) {
     Interact();
-    await PokemonPrompt({
+    await FooterDialogPrompt({
       content: `<p>${game.i18n.localize(text)}</p>`,
     });
   }
@@ -24,7 +25,7 @@ async function PokemonCenter(nurse, doHeal) {
   await talk("POKEMON-ASSETS.PokemonCenter.Welcome2");
 
   Interact();
-  if (await new Promise((resolve)=>PokemonConfirm({
+  if (await new Promise((resolve)=>FooterDialogConfirm({
     title: "Pokemon Center Nurse",
     content: game.i18n.localize("POKEMON-ASSETS.PokemonCenter.Question"),
     yes: ()=>resolve(false),
@@ -91,6 +92,8 @@ async function PokemonComputer(scene, regionDocument, regionBehavior, event) {
   if (!token) return;
   const actor = token.actor;
   if (!actor) return;
+
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
 
   await new Sequence({ moduleName: "pokemon-assets", softFail: true })
   .sound()
@@ -167,6 +170,7 @@ async function TokenReact(token, reaction) {
       y: y - (sizeY / 2),
     }
   })();
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
   return new Sequence({ moduleName: "pokemon-assets", softFail: true })
     .sound()
       .file(`modules/pokemon-assets/audio/bgs/reactions/${reaction}.mp3`)
@@ -252,6 +256,9 @@ async function SwitchScenes(newScene, newAttributes, ...args) {
   const [scene, regionDocument, regionBehavior, { data: { token }, name: trigger, user }] = args;
   if (!newScene || !scene || !token) return;
   if (!isTheGM()) return;
+  
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
+  const { getAllFollowing } = game.modules.get(DATNAME)?.api ?? {};
 
   const tokenData = {
     ...token.toObject(),
@@ -259,7 +266,7 @@ async function SwitchScenes(newScene, newAttributes, ...args) {
   };
 
   const tokensToMove = [token];
-  if (game.settings.get(MODULENAME, "enableFollow")) {
+  if (game.settings.get(DATNAME, "enableFollow")) {
     tokensToMove.push(...getAllFollowing(token));
   }
   const createData = tokensToMove.map(t=>({
@@ -269,7 +276,7 @@ async function SwitchScenes(newScene, newAttributes, ...args) {
 
   const createdTokens = await newScene.createEmbeddedDocuments("Token", createData, { teleport: true });
   // update following
-  if (game.settings.get(MODULENAME, "enableFollow") && tokensToMove.length > 1) {
+  if (game.settings.get(DATNAME, "enableFollow") && tokensToMove.length > 1) {
     const idMap = {};
     createdTokens.forEach((t, idx)=>{
       idMap[tokensToMove[idx].id] = t.id;
@@ -289,7 +296,7 @@ async function SwitchScenes(newScene, newAttributes, ...args) {
       .forUsers([user.id])
       .async()
     .play();
-  await game.socket.emit("pullToScene", newScene.id, user.id);
+  await game.socket.emit("pullToScene", newScene.id, user.id, {});
 }
 
 /**
@@ -354,8 +361,8 @@ async function HandleJumps() {
  * @returns 
  */
 async function HandleIce() {
-  const DEBUG = game.settings.get(MODULENAME, "debug");
-  if (DEBUG) console.log("HandleIce called with arguments:", arguments);
+  const DEBUG = game.settings.get(DGANAME, "debug");
+  if (DEBUG) console.log("pokemon-assets | HandleIce called with arguments:", arguments);
   const [scene, regionDocument, regionBehavior, { data: { token, movement }, name: eventName, user }] = arguments;
 
   if (user?.id !== game.user.id || !token || !scene) return;
@@ -392,12 +399,11 @@ async function HandleIce() {
     const pointSource = new foundry.canvas.sources.PointMovementSource({object: renderedToken});
     pointSource.initialize(renderedToken);
     const nextPos = { x: tokenSource.x + (dx * count), y: tokenSource.y + (dy * count), elevation };
-    const hits = (CONFIG.Canvas.polygonBackends.move.testCollision(tokenSource, nextPos, {
+    const stops = (CONFIG.Canvas.polygonBackends.move.testCollision(tokenSource, nextPos, {
       type: "move",
       mode: "all",
       source: pointSource
     }) ?? []);
-    const stops = renderedToken.filterCollisions(hits);
     if (stops.length) {
       if (DEBUG) console.log("pokemon-assets | HandleIce: collision detected, stopping slide at", endpos, "after", count, "steps", stops);
       break;
@@ -447,6 +453,296 @@ async function HandleIce() {
 }
 
 /**
+ * Return the number of animation frames (columns) and direction rows for a
+ * sprite path.  Falls back to {frames:1, rows:1} for non-spritesheet images.
+ */
+function _evoSheetInfo(src) {
+  const settings = PokemonSheets.getSheetSettings(src);
+  if (!settings?.animationframes) return { frames: 1, rows: 1 };
+  const rows = settings.sheetstyle === "eight" ? 8 : 4;
+  return { frames: settings.animationframes, rows };
+}
+
+/**
+ * Load frame 0 of the "down" direction from a sprite path into an
+ * OffscreenCanvas, composited as a solid white silhouette.
+ */
+async function _evoLoadSilhouette(src) {
+  const { frames, rows } = _evoSheetInfo(src);
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = "anonymous";
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = src;
+  });
+  const fw = Math.floor(img.naturalWidth / frames);
+  const fh = Math.floor(img.naturalHeight / rows);
+  const offscreen = new OffscreenCanvas(fw, fh);
+  const ctx = offscreen.getContext("2d");
+  ctx.drawImage(img, 0, 0, fw, fh, 0, 0, fw, fh);
+  ctx.globalCompositeOperation = "source-in";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, fw, fh);
+  ctx.globalCompositeOperation = "source-over";
+  return offscreen;
+}
+
+/**
+ * Convert an OffscreenCanvas to a blob URL (for dialog img tags).
+ * Caller must call URL.revokeObjectURL() when done.
+ */
+async function _evoToObjectURL(offscreen) {
+  const blob = await offscreen.convertToBlob({ type: "image/png" });
+  return URL.createObjectURL(blob);
+}
+
+/**
+ * Animate a numeric value from `from` to `to` over `durationMs` using rAF.
+ * `onUpdate(value)` is called each frame.
+ */
+function _evoAnimateValue(onUpdate, from, to, durationMs) {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    function step(now) {
+      const t = Math.min((now - start) / durationMs, 1);
+      onUpdate(from + (to - from) * t);
+      if (t < 1) requestAnimationFrame(step);
+      else resolve();
+    }
+    requestAnimationFrame(step);
+  });
+}
+
+/**
+ * Convert an OffscreenCanvas to a PIXI.Texture via an intermediate canvas element.
+ */
+function _evoToPixiTexture(offscreen) {
+  const cnv = document.createElement("canvas");
+  cnv.width = offscreen.width;
+  cnv.height = offscreen.height;
+  cnv.getContext("2d").drawImage(offscreen, 0, 0);
+  return PIXI.Texture.from(cnv);
+}
+
+/**
+ * Run the evolution flash animation on the scene using PIXI directly.
+ * Bypasses Sequencer so blob URLs and sub-texture cropping work reliably.
+ * Called directly for local mode, or via socket for global mode.
+ */
+async function _evolveSceneLocal(beforeSrc, afterSrc, tokenId, sceneId, cycles, startCycleMs, endCycleMs, holdMs) {
+  const scene = game.scenes.get(sceneId);
+  if (!scene || scene.id !== canvas?.scene?.id) return;
+  const token = scene.tokens.get(tokenId);
+  if (!token) return;
+
+  const tokenWidth = token?.width ?? 1;
+  const targetCenter = token.center ?? {
+    x: token.x + (tokenWidth * (scene?.grid?.sizeX ?? 100) / 2),
+    y: token.y + (tokenWidth * (scene?.grid?.sizeY ?? 100) / 2),
+  };
+
+  let bOffscreen, aOffscreen;
+  try {
+    [bOffscreen, aOffscreen] = await Promise.all([
+      _evoLoadSilhouette(beforeSrc),
+      _evoLoadSilhouette(afterSrc),
+    ]);
+  } catch (err) {
+    console.error("pokemon-assets | EvolveAnimation: failed to load sprites", err);
+    return;
+  }
+
+  const bTex = _evoToPixiTexture(bOffscreen);
+  const aTex = _evoToPixiTexture(aOffscreen);
+
+  const sprite = new PIXI.Sprite(bTex);
+  sprite.anchor.set(0.5, 0.5);
+  const gridSize = (scene.grid.sizeX ?? 100) * tokenWidth;
+  const scale = gridSize / Math.max(bTex.width, bTex.height);
+  sprite.scale.set(scale);
+  sprite.x = targetCenter.x;
+  sprite.y = targetCenter.y;
+
+  // Add at end of stage children so it renders above everything
+  canvas.stage.addChildAt(sprite, canvas.stage.children.length);
+  try {
+    // cycles*2+1 transitions: starts on before, ends on after (odd total swaps)
+    for (let i = 0; i <= cycles * 2; i++) {
+      const t = cycles > 0 ? i / (cycles * 2) : 1;
+      const dur = startCycleMs + (endCycleMs - startCycleMs) * t * t;
+      const half = dur / 2;
+      // shrink current sprite to zero
+      await _evoAnimateValue(v => sprite.scale.set(v * scale), 1, 0, half);
+      // swap: even iterations → after, odd → before
+      sprite.texture = i % 2 === 0 ? aTex : bTex;
+      // grow into next sprite
+      await _evoAnimateValue(v => sprite.scale.set(v * scale), 0, 1, half);
+    }
+    // Hold the final "after" sprite
+    await sleep(holdMs);
+  } finally {
+    canvas.stage.removeChild(sprite);
+    sprite.destroy();
+    bTex.destroy();
+    aTex.destroy();
+  }
+}
+
+/**
+ * Dialog that displays the evolution flash animation in a popup window.
+ * Uses a <canvas> element so it can display a single cropped frame from a
+ * spritesheet and composite it as a white silhouette on the black background.
+ */
+class EvolveAnimationDialog extends foundry.applications.api.HandlebarsApplicationMixin(foundry.applications.api.ApplicationV2) {
+  static DEFAULT_OPTIONS = foundry.utils.mergeObject(
+    super.DEFAULT_OPTIONS,
+    {
+      id: "evolution-animation",
+      classes: ["evolution-animation-dialog"],
+      window: {
+        title: "Evolving!",
+        resizable: false,
+        minimizable: false,
+      },
+      position: {
+        width: 240,
+        height: 268,
+      },
+    },
+    { inplace: false }
+  );
+
+  static PARTS = {
+    main: {
+      template: "modules/pokemon-assets/templates/evolution-animation.hbs",
+    },
+  };
+
+  #beforeSrc;
+  #afterSrc;
+  #cycles;
+  #startCycleMs;
+  #endCycleMs;
+  #holdMs;
+  #beforeURL = null;
+  #afterURL = null;
+  #resolve = null;
+
+  constructor({ beforeSrc, afterSrc, cycles = 8, startCycleMs = 800, endCycleMs = 100, holdMs = 6000 } = {}) {
+    super();
+    this.#beforeSrc = beforeSrc;
+    this.#afterSrc = afterSrc;
+    this.#cycles = cycles;
+    this.#startCycleMs = startCycleMs;
+    this.#endCycleMs = endCycleMs;
+    this.#holdMs = holdMs;
+  }
+
+  async _prepareContext() {
+    return {};
+  }
+
+  _onRender(context, options) {
+    if (this.#beforeURL && this.#afterURL) {
+      this.#runAnimation();
+    }
+  }
+
+  async close(options = {}) {
+    URL.revokeObjectURL(this.#beforeURL);
+    URL.revokeObjectURL(this.#afterURL);
+    this.#beforeURL = null;
+    this.#afterURL = null;
+    if (this.#resolve) {
+      this.#resolve();
+      this.#resolve = null;
+    }
+    return super.close(options);
+  }
+
+  async #runAnimation() {
+    const img = this.element.querySelector("img.evo-sprite");
+    if (!img) return;
+    // start with the before sprite fully visible
+    img.src = this.#beforeURL;
+    img.style.transform = "scale(1)";
+    // cycles*2+1 transitions: starts on before, ends on after (odd total swaps)
+    for (let i = 0; i <= this.#cycles * 2; i++) {
+      const t = this.#cycles > 0 ? i / (this.#cycles * 2) : 1;
+      const dur = this.#startCycleMs + (this.#endCycleMs - this.#startCycleMs) * t * t;
+      const half = dur / 2;
+      // shrink out
+      await _evoAnimateValue(v => img.style.transform = `scale(${v})`, 1, 0, half);
+      if (!this.rendered) return;
+      // swap at zero scale: even → after, odd → before
+      img.src = i % 2 === 0 ? this.#afterURL : this.#beforeURL;
+      // grow in
+      await _evoAnimateValue(v => img.style.transform = `scale(${v})`, 0, 1, half);
+      if (!this.rendered) return;
+    }
+    // Hold the final "after" sprite
+    await sleep(this.#holdMs);
+    if (!this.rendered) return;
+    this.close();
+  }
+
+  async play() {
+    try {
+      [this.#beforeURL, this.#afterURL] = await Promise.all([
+        _evoLoadSilhouette(this.#beforeSrc).then(_evoToObjectURL),
+        _evoLoadSilhouette(this.#afterSrc).then(_evoToObjectURL),
+      ]);
+    } catch (err) {
+      console.error("pokemon-assets | EvolveAnimation: failed to load sprites", err);
+      return;
+    }
+    return new Promise((resolve) => {
+      this.#resolve = resolve;
+      this.render({ force: true });
+    });
+  }
+}
+
+
+/**
+ * Play an evolution animation cycling back and forth between silhouetted
+ * (white-on-black) versions of the two sprites.
+ *
+ * @param {TokenDocument} token - The token being evolved (source for the pre-evolution sprite)
+ * @param {string} newSrc - Image path of the post-evolution sprite
+ * @param {object} [options]
+ * @param {"popup"|"sequencer"} [options.mode="popup"] - "popup" shows a pop-up dialog; "sequencer" plays the animation on the scene via Sequencer
+ * @param {boolean} [options.locally=true] - Popup: show only for the calling user (true) or all users (false). Sequencer: play locally (true) or broadcast to all users (false).
+ * @param {number} [options.cycles=8] - Number of full back-and-forth cycles before the final hold
+ * @param {number} [options.startCycleMs=800] - Duration of the first cycle's shrink+grow, in milliseconds
+ * @param {number} [options.endCycleMs=100] - Duration of the last cycle's shrink+grow (animation accelerates toward this)
+ * @param {number} [options.holdMs=6000] - How long to hold the final evolved sprite before closing
+ */
+async function EvolveAnimation(token, newSrc, { mode = "popup", locally = true, cycles = 8, startCycleMs = 800, endCycleMs = 100, holdMs = 6000 } = {}) {
+  const beforeSrc = token?.texture?.src ?? token?.img;
+  if (!beforeSrc || !newSrc) return;
+
+  if (mode === "sequencer") {
+    const scene = tokenScene(token);
+    const sceneVisible = scene?.id === canvas?.scene?.id;
+    if (!sceneVisible) return;
+
+    if (locally) {
+      return _evolveSceneLocal(beforeSrc, newSrc, token.id, scene.id, cycles, startCycleMs, endCycleMs, holdMs);
+    }
+    return socket.current().executeForEveryone("evolveAnimationScene", beforeSrc, newSrc, token.id, scene.id, cycles, startCycleMs, endCycleMs, holdMs);
+  }
+
+  // mode === "popup"
+  if (!locally) {
+    return socket.current().executeForEveryone("evolveAnimationPopup", beforeSrc, newSrc, cycles, startCycleMs, endCycleMs, holdMs);
+  }
+  return new EvolveAnimationDialog({ beforeSrc, afterSrc: newSrc, cycles, startCycleMs, endCycleMs, holdMs }).play();
+}
+
+
+/**
  * Flash a token momentarily and play the hit noise, indicating it's taken damage
  * @param {*} actor the damaged actor
  * @param {*} token the token to flash
@@ -456,6 +752,8 @@ async function IndicateDamage(actor, token, lowHp) {
   const scene = tokenScene(token);
   const sceneVisible = scene?.id === canvas?.scene?.id;
   if (!sceneVisible) return;
+  
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
 
   const sequence = new Sequence({ moduleName: "pokemon-assets", softFail: true });
   sequence.sound()
@@ -514,6 +812,7 @@ function ThrowPokeball(source, target, img, hit) {
     "modules/pokemon-assets/audio/bgs/pokeball-throw.mp3",
     "modules/pokemon-assets/audio/bgs/pokeball-drop.mp3",
   ]);
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
 
   const targetCenter = target.center ?? {
     x: target.x + (target.width * (scene?.grid?.sizeX ?? 100) / 2),
@@ -569,6 +868,7 @@ function CatchPokemon(target, img, shakes, caught, extendSequence=null) {
     "modules/pokemon-assets/audio/bgs/pokeball-escape.mp3",
   ]);
 
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
   const volume = VolumeSettings.getVolume("catch");
   const sequence = extendSequence ?? new Sequence({ moduleName: "pokemon-assets", softFail: true });
 
@@ -639,11 +939,12 @@ async function SummonPokemon(target, shiny, extendSequence=null) {
   const sceneVisible = scene?.id === canvas?.scene?.id;
   if (!sceneVisible) return extendSequence;
 
-  const cry = await game.modules.get(MODULENAME)?.api?.logic?.ActorCry(target?.actor);
+  const cry = game.modules.get(MODULENAME)?.api?.logic?.ActorCry(target?.actor);
   const preloads = ["modules/pokemon-assets/audio/bgs/pokeball-escape.mp3"];
   if (cry) preloads.push(cry);
   Sequencer.Preloader.preload(preloads);
 
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
   const volume = VolumeSettings.getVolume("catch");
   const cryVolume = VolumeSettings.getVolume("cry");
   const sequence = extendSequence ?? new Sequence({ moduleName: "pokemon-assets", softFail: true });
@@ -706,11 +1007,12 @@ async function SummonWildPokemon(target, shiny, extendSequence=null) {
   const sceneVisible = scene?.id === canvas?.scene?.id;
   if (!sceneVisible) return extendSequence;
 
-  const cry = await game.modules.get(MODULENAME)?.api?.logic?.ActorCry(target?.actor);
+  const cry = game.modules.get(MODULENAME)?.api?.logic?.ActorCry(target?.actor);
   const preloads = ["modules/pokemon-assets/audio/bgs/grass-shake.mp3"];
   if (cry) preloads.push(cry);
   Sequencer.Preloader.preload(preloads);
 
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
   const volume = VolumeSettings.getVolume("catch");
   const cryVolume = VolumeSettings.getVolume("cry");
   const sequence = extendSequence ?? new Sequence({ moduleName: "pokemon-assets", softFail: true });
@@ -759,45 +1061,32 @@ async function SummonWildPokemon(target, shiny, extendSequence=null) {
   return sequence;
 }
 
-/**
- * 
- * @param {*} tile 
- * @param {*} actor 
- * @param {*} items 
- * @param {*} message 
- */
-async function PickUpItem(tile, actor, items, message) {
-  const itemObjects = (await Promise.all(items.map(uuid=>fromUuid(uuid)))).map(item=>item.toObject());
-  
-  const awardItems = game.modules.get(MODULENAME)?.api?.scripts?.AwardItems;
-  PokemonPrompt({ content: message, callback: async ()=>{
-    DeleteTile(tile.uuid).then(()=>awardItems(actor, itemObjects)).catch(()=>{
-      PokemonPrompt({
-        content: `Oops! Someone else grabbed ${items.length > 1 ? "them" : "it"} first!`,
-      });
-    })
-  }});
-}
 
 /**
- * Play the interaction sound!
+ * Play a "Retrieve" animation for a Pokemon going back into its Pokeball
+ * @param {*} target 
+ * @param {*} extendSequence 
+ * @returns 
  */
-export async function Interact(options = { sound: `modules/pokemon-assets/audio/bgs/a-button.mp3`}) {
-  if (game.settings.get(MODULENAME, "playInteractSound")) {
-    await new Sequence({ moduleName: MODULENAME, softFail: true })
-      .sound()
-        .file(options.sound ?? `modules/pokemon-assets/audio/bgs/a-button.mp3`)
-        .volume(VolumeSettings.getVolume("interact"))
-        .locally(true)
-        .waitUntilFinished()
-      .play();
-  }
-}
+async function RetrievePokemon(target, extendSequence=null) {
+  const scene = tokenScene(target);
+  const sceneVisible = scene?.id === canvas?.scene?.id;
+  if (!sceneVisible) return extendSequence;
 
-async function DeleteTile(tileUuid) {
-  if (!game.user.isGM) return socket.current().executeAsGM("deleteTile", tileUuid);
-  const tile = await fromUuid(tileUuid);
-  await tile.delete();
+  Sequencer.Preloader.preload([
+    "modules/pokemon-assets/audio/bgs/pokeball-retrieve.mp3",
+  ]);
+
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
+  const volume = VolumeSettings.getVolume("catch");
+  const sequence = extendSequence ?? new Sequence({ moduleName: "pokemon-assets", softFail: true });
+
+  sequence.sound()
+    .file(`modules/pokemon-assets/audio/bgs/pokeball-retrieve.mp3`)
+    .volume(volume)
+    .locally()
+    .waitUntilFinished();
+  return sequence;
 }
 
 /**
@@ -807,6 +1096,7 @@ async function DeleteTile(tileUuid) {
 async function TriggerRockSmash(tile) {
   if (!game.user.isGM) return;
 
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
   await sleep(300);
   await new Sequence()
     .sound()
@@ -834,6 +1124,7 @@ async function TriggerRockSmash(tile) {
 async function TriggerCut(tile) {
   if (!game.user.isGM) return;
 
+  const { VolumeSettings } = game.modules.get(DGANAME).api ?? {};
   await sleep(300);
   await new Sequence()
     .sound()
@@ -883,6 +1174,8 @@ async function TriggerClimb(climbType, to, ...args) {
   const [scene, regionDocument, regionBehavior, { data: { token }, user }] = args;
   if (!token) return;
   if (user.id !== game.user.id) return; // run only as the triggering user
+
+  const { TokenHasDirection } = game.modules.get(DGANAME)?.api?.scripts ?? {};
 
   // require the token to be facing towards "to"
   if (!(
@@ -972,12 +1265,231 @@ async function TriggerClimb(climbType, to, ...args) {
   }
 }
 
+/**
+ * A minimal auto-closing dialog used for the fishing "..." waiting phase.
+ * Uses HandlebarsApplicationMixin(ApplicationV2) so no buttons are required
+ * (DialogV2 mandates at least one button).
+ */
+class FishingWaitDialog extends foundry.applications.api.HandlebarsApplicationMixin(foundry.applications.api.ApplicationV2) {
+  static DEFAULT_OPTIONS = foundry.utils.mergeObject(
+    super.DEFAULT_OPTIONS,
+    {
+      id: "fishing-wait-dialog",
+      classes: ["dga", "footer-dialog", "dialog-prompt"],
+      window: { positioned: true, resizable: false, minimizable: false },
+      position: { width: "auto", height: "auto" },
+    },
+    { inplace: false }
+  );
+
+  static PARTS = {
+    main: { template: "modules/pokemon-assets/templates/fishing-wait.hbs" },
+  };
+
+  async _prepareContext() { return {}; }
+}
+
+/**
+ * Handle fishing at a fishing region.
+ * Called by the DGA regionInteractions["fishing"] callback.
+ * @param {RegionDocument} region - the fishing region being interacted with
+ * @param {object} entry - the grid point inside the region the token is facing
+ * @param {TokenDocument} token - the token attempting to fish
+ * @returns {boolean} true if the interaction was handled (regardless of outcome)
+ */
+async function Fishing(region, entry, token) {
+  const behavior = region.behaviors.find(b => b.type === `${MODULENAME}.fishing` && !b.disabled);
+  if (!behavior) return false;
+
+  // If waiting for a catch press, resolve it immediately
+  if (token._fishingWaiting) {
+    token._fishingWaiting(true);
+    token._fishingWaiting = null;
+    return true;
+  }
+
+  // Prevent re-entry; also handle cancel or catch press during active sequence
+  if (token._fishing) {
+    if (token._fishingCancelCallback) {
+      // User pressed Enter during the "..." wait — cancel fishing
+      token._fishingCancelCallback();
+      token._fishingCancelCallback = null;
+    }
+    return true;
+  }
+  token._fishing = true;
+
+  try {
+    const { rodTables = [], cooldownSeconds = 0, noBiteChance = 50, gracePeriodSeconds = 5 } = behavior.system;
+    const { Interact, FooterDialogPrompt, FooterDialogConfirm } = game.modules.get(DGANAME)?.api?.scripts ?? {};
+    const api = game.modules.get(MODULENAME).api;
+
+    // Check cooldown on the actor
+    const actor = token.actor;
+    if (cooldownSeconds > 0 && actor) {
+      const nextFishTime = actor.getFlag(MODULENAME, "nextFishTime") ?? 0;
+      if (game.time.worldTime < nextFishTime) {
+        const remaining = Math.ceil(nextFishTime - game.time.worldTime);
+        Interact();
+        await FooterDialogPrompt({
+          title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title"),
+          content: game.i18n.format("POKEMON-ASSETS.Fishing.Cooldown", { seconds: remaining }),
+        });
+        return true;
+      }
+    }
+
+    // Find matching rod + roll table by checking party members' items
+    const party = api.logic.FieldMoveParty(token);
+    let matchedRod = null;
+    let fishingActor = null;
+
+    for (const rodEntry of rodTables.toReversed()) {
+      if (!rodEntry.rodUuid || !rodEntry.tableUuid) continue;
+      for (const partyActor of party) {
+        const hasRod = partyActor?.items?.some(item =>
+          foundry.utils.getProperty(item, "_stats.compendiumSource") === rodEntry.rodUuid
+        );
+        if (hasRod) {
+          matchedRod = rodEntry;
+          fishingActor = partyActor;
+          break;
+        }
+      }
+      if (matchedRod) break;
+    }
+
+    if (!matchedRod) {
+      Interact();
+      await FooterDialogPrompt({
+        title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title"),
+        content: game.i18n.localize("POKEMON-ASSETS.Fishing.NoRod"),
+      });
+      return true;
+    }
+
+    // Ask if the player wants to fish (skip if we came from the Surf/Fish/Cancel dialog)
+    const skipConfirm = !!token._skipFishSurfConfirm;
+    token._skipFishSurfConfirm = false;
+    let wantToFish = skipConfirm;
+    if (!skipConfirm) {
+      Interact();
+      wantToFish = await new Promise((resolve) => FooterDialogConfirm({
+        title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title"),
+        content: game.i18n.localize("POKEMON-ASSETS.Fishing.AskFish"),
+        yes: () => resolve(true),
+        no: () => resolve(false),
+      }));
+    }
+
+    if (!wantToFish) return true;
+
+    // Determine no-bite outcome up front (so the wait time is not a tell)
+    const noBite = Math.random() * 100 < noBiteChance;
+
+    // Show "..." dialog. The wait can be cut short if the player presses Enter (cancel).
+    const waitMs = (3 + Math.random() * 7) * 1000;
+    const waitDialog = new FishingWaitDialog({
+      window: { title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title") },
+    });
+    await waitDialog.render({ force: true });
+    let waitCanceled = false;
+    await new Promise((resolve) => {
+      const timerId = setTimeout(resolve, waitMs);
+      token._fishingCancelCallback = () => {
+        waitCanceled = true;
+        clearTimeout(timerId);
+        resolve();
+      };
+    });
+    token._fishingCancelCallback = null;
+    await waitDialog.close({ animate: false });
+
+    if (noBite || waitCanceled) {
+      // Apply cooldown before showing the message
+      if (cooldownSeconds > 0 && actor) {
+        await actor.setFlag(MODULENAME, "nextFishTime", game.time.worldTime + cooldownSeconds);
+      }
+      Interact();
+      await FooterDialogPrompt({
+        title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title"),
+        content: game.i18n.localize("POKEMON-ASSETS.Fishing.NoBite"),
+      });
+      return true;
+    }
+
+    // Something bit! Show the surprise "!" reaction over the token and start the timer immediately
+    const gracePeriodMs = gracePeriodSeconds * 1000;
+    const caughtPromise = new Promise((resolve) => {
+      token._fishingWaiting = resolve;
+      setTimeout(() => {
+        if (token._fishingWaiting === resolve) {
+          token._fishingWaiting = null;
+          resolve(false);
+        }
+      }, gracePeriodMs);
+    });
+    TokenReact(token, "surprise"); // fire-and-forget — timer already running
+    const caught = await caughtPromise;
+
+    if (!caught) {
+      Interact();
+      await FooterDialogPrompt({
+        title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title"),
+        content: game.i18n.localize("POKEMON-ASSETS.Fishing.TooSlow"),
+      });
+      return true;
+    }
+
+    // Roll the matched table
+    const rollTable = await fromUuid(matchedRod.tableUuid);
+    if (!rollTable) {
+      console.error(`pokemon-assets | Fishing: roll table not found: ${matchedRod.tableUuid}`);
+      return true;
+    }
+
+    const result = (await rollTable.roll())?.results?.[0];
+    const resultUuid = api.scripts.GetUuidFromTableResult?.(result);
+    const resultDoc = resultUuid ? await fromUuid(resultUuid) : null;
+
+    // Apply cooldown
+    if (cooldownSeconds > 0 && actor) {
+      await actor.setFlag(MODULENAME, "nextFishTime", game.time.worldTime + cooldownSeconds);
+    }
+
+    // Notify the GM via popup with the catcher's name and a link to the rolled result
+    const { ShowGMPopup } = game.modules.get(DGANAME)?.api?.scripts ?? {};
+    const catcherName = fishingActor?.name ?? token.name;
+    const enrichedResult = resultDoc
+      ? await TextEditor.enrichHTML(resultDoc.link)
+      : game.i18n.localize("POKEMON-ASSETS.Fishing.UnknownResult");
+    const gmMsg = await TextEditor.enrichHTML(
+      game.i18n.format("POKEMON-ASSETS.Fishing.CatchNotification", { name: catcherName, result: enrichedResult })
+    );
+    ShowGMPopup?.(gmMsg);
+
+    Interact();
+    await FooterDialogPrompt({
+      title: game.i18n.localize("POKEMON-ASSETS.Fishing.Title"),
+      content: game.i18n.format("POKEMON-ASSETS.Fishing.Caught", { name: catcherName }),
+    });
+
+    return true;
+  } finally {
+    token._fishing = false;
+    token._fishingCancelCallback = null; // safety cleanup
+    token._interactionDisabled = false; // safety cleanup
+    token._skipFishSurfConfirm = false; // safety cleanup
+  }
+}
+
 export async function UseFieldMove(fieldMove, who, canUse, skipQuery) {
+  const { Interact, FooterDialogPrompt, FooterDialogConfirm } = game.modules.get(DGANAME)?.api?.scripts ?? {};
   if (canUse) {
     let confirm = skipQuery;
     if (!skipQuery) {
       Interact();
-      confirm = await new Promise((resolve)=>PokemonConfirm({
+      confirm = await new Promise((resolve)=>FooterDialogConfirm({
         title: game.i18n.localize(`POKEMON-ASSETS.FieldMoves.${fieldMove}.Title`),
         content: game.i18n.localize(`POKEMON-ASSETS.FieldMoves.${fieldMove}.CanUse`),
         yes: ()=>resolve(true),
@@ -986,7 +1498,7 @@ export async function UseFieldMove(fieldMove, who, canUse, skipQuery) {
     }
     if (confirm) {
       Interact();
-      await PokemonPrompt({
+      await FooterDialogPrompt({
         title: game.i18n.localize(`POKEMON-ASSETS.FieldMoves.${fieldMove}.Title`),
         content: game.i18n.format(`POKEMON-ASSETS.FieldMoves.${fieldMove}.Used`, { name: who?.name}),
       });
@@ -995,7 +1507,7 @@ export async function UseFieldMove(fieldMove, who, canUse, skipQuery) {
     return false;
   } else {
     Interact();
-    PokemonPrompt({
+    await FooterDialogPrompt({
       title: game.i18n.localize(`POKEMON-ASSETS.FieldMoves.${fieldMove}.Title`),
       content: game.i18n.localize(`POKEMON-ASSETS.FieldMoves.${fieldMove}.CannotUse`),
     });
@@ -1004,259 +1516,11 @@ export async function UseFieldMove(fieldMove, who, canUse, skipQuery) {
 }
 
 
-/**
- * Check if the token is facing one of the given directions
- * @param {SpritesheetToken} token 
- * @param {array} directions 
- * @returns 
- */
-function TokenHasDirection(token, directions) {
-  return !token?.object?.isSpritesheet || directions.includes(token?.object?.direction);
-}
-
-class PainterTemplate extends MeasuredTemplate {
-  #initialLayer;
-  #events;
-  #moveTime;
-
-  /**
-   * Creates a preview of the template.
-   * @returns {Promise}  A promise that resolves with the final template if created.
-   */
-  drawPreview() {
-    const initialLayer = canvas.activeLayer;
-
-    // Draw the template and switch to the template layer
-    this.draw();
-    this.layer.activate();
-    this.layer.preview.addChild(this);
-
-    // Hide the sheet that originated the preview
-    // this.actorSheet?.minimize();
-
-    // Activate interactivity
-    return this.activatePreviewListeners(initialLayer);
-  }
-
-  /** @override */
-  async _draw(options) {
-
-    // Load Fill Texture
-    if ( this.document.texture ) {
-      this.texture = await loadTexture(this.document.texture, {fallback: "icons/svg/hazard.svg"});
-    } else {
-      this.texture = null;
-    }
-
-    // Template Shape
-    this.template = this.addChild(new PIXI.Graphics());
-
-    // Enable highlighting for this template
-    canvas.interface.grid.addHighlightLayer(this.highlightId);
-  }
-
-  /**
-   * Refresh the displayed state of the MeasuredTemplate.
-   * This refresh occurs when the user interaction state changes.
-   * @protected
-   */
-  _refreshState() {
-
-    // Template Visibility
-    const wasVisible = this.visible;
-    this.visible = this.isVisible && !this.hasPreview;
-    if ( this.visible !== wasVisible ) MouseInteractionManager.emulateMoveEvent();
-
-    // Sort on top of others on hover
-    this.zIndex = this.hover ? 1 : 0;
-
-    // Control Icon Visibility
-    const isHidden = this.document.hidden;
-
-    // Alpha transparency
-    const alpha = isHidden ? 0.5 : 1;
-    this.template.alpha = alpha;
-    const highlightLayer = canvas.interface.grid.getHighlightLayer(this.highlightId);
-    highlightLayer.visible = this.visible;
-    // FIXME the elevation is not considered in sort order of the highlight layers
-    highlightLayer.zIndex = this.document.sort;
-    highlightLayer.alpha = alpha;
-    this.alpha = this._getTargetAlpha();
-  }
-
-  _refreshRulerText() { }
-
-  _refreshElevation() { }
-
-  /* -------------------------------------------- */
-
-  /**
-   * Activate listeners for the template preview
-   * @param {CanvasLayer} initialLayer  The initially active CanvasLayer to re-activate after the workflow is complete
-   * @returns {Promise}                 A promise that resolves with the final measured template if created.
-   */
-  activatePreviewListeners(initialLayer) {
-    return new Promise((resolve, reject) => {
-      this.#initialLayer = initialLayer;
-      this.#events = {
-        cancel: this._onCancelPlacement.bind(this),
-        confirm: this._onConfirmPlacement.bind(this),
-        move: this._onMovePlacement.bind(this),
-        resolve,
-        reject,
-      };
-
-      // Activate listeners
-      canvas.stage.on("mousemove", this.#events.move);
-      canvas.stage.on("mousedown", this.#events.confirm);
-      canvas.app.view.oncontextmenu = this.#events.cancel;
-    });
-  }
-
-  /* -------------------------------------------- */
-
-  /**
-   * Shared code for when template placement ends by being confirmed or canceled.
-   * @param {Event} event  Triggering event that ended the placement.
-   */
-  async _finishPlacement(event) {
-    this.layer._onDragLeftCancel(event);
-    canvas.stage.off("mousemove", this.#events.move);
-    canvas.stage.off("mousedown", this.#events.confirm);
-    canvas.app.view.oncontextmenu = null;
-    canvas.app.view.onwheel = null;
-    this.#initialLayer.activate();
-    // await this.actorSheet?.maximize();
-  }
-
-  /* -------------------------------------------- */
-
-  /**
-   * Move the template preview when the mouse moves.
-   * @param {Event} event  Triggering mouse event.
-   */
-  _onMovePlacement(event) {
-    event.stopPropagation();
-    const now = Date.now(); // Apply a 20ms throttle
-    if ( now - this.#moveTime <= 20 ) return;
-    const center = event.data.getLocalPosition(this.layer);
-    const snapped = snapToGrid(center, canvas.grid);
-    this.document.updateSource({x: snapped.x, y: snapped.y});
-    this.refresh();
-    this.#moveTime = now;
-  }
-
-  /* -------------------------------------------- */
-
-  /**
-   * Confirm placement when the left mouse button is clicked.
-   * @param {Event} event  Triggering mouse event.
-   */
-  async _onConfirmPlacement(event) {
-    await this._finishPlacement(event);
-    const destination = snapToGrid(this.document, canvas.grid);
-    this.document.updateSource(destination);
-    this.#events.resolve(this.document.toObject());
-  }
-
-  /* -------------------------------------------- */
-
-  /**
-   * Cancel placement when the right mouse button is clicked.
-   * @param {Event} event  Triggering mouse event.
-   */
-  async _onCancelPlacement(event) {
-    await this._finishPlacement(event);
-    this.#events.reject();
-  }
-}
-
-/**
- * @returns {Promise}  A promise that resolves with the final location selected.
- */
-export async function UserPaintArea() {
-  const cls = CONFIG.MeasuredTemplate.documentClass;
-  const template = new cls({
-    t: "rect",
-    user: game.user.id,
-    distance: Math.hypot(1, 1),
-    width: 1,
-    direction: 45,
-    x: 0,
-    y: 0,
-    fillColor: game.user.color
-  }, {parent: canvas.scene});
-  const location = await (new PainterTemplate(template)).drawPreview();
-  if (!location) return null;
-
-  const { x, y } = location;
-  return { x, y };
-}
-
-async function UserChooseDirections({ prompt, directions } = { prompt: "Select a direction", directions: ["all"] }) {
-  const isAll = directions.includes("all") || directions.length >= 8;
-  if (isAll) {
-    directions = ["upleft", "up", "upright", "left", "right", "downleft", "down", "downright"];
-  }
-  const selectedDirections = await new Promise(async (resolve)=>{
-    foundry.applications.api.DialogV2.wait({
-      window: { title: 'Select Directions' },
-      content: `
-          <p>${prompt}</p>
-          <div class="directional-chooser">
-            <label class="upleft"><input type="checkbox" name="upleft" ${directions.includes("upleft") ? "checked" : ""}><span><i class="fa-solid fa-arrow-up-left"></i></span></label>
-            <label class="up"><input type="checkbox" name="up" ${directions.includes("up") ? "checked" : ""}><span><i class="fa-solid fa-arrow-up"></i></span></label>
-            <label class="upright"><input type="checkbox" name="upright" ${directions.includes("upright") ? "checked" : ""}><span><i class="fa-solid fa-arrow-up-right"></i></span></label>
-            <label class="left"><input type="checkbox" name="left" ${directions.includes("left") ? "checked" : ""}><span><i class="fa-solid fa-arrow-left"></i></span></label>
-            <span class="center"></span>
-            <label class="right"><input type="checkbox" name="right" ${directions.includes("right") ? "checked" : ""}><span><i class="fa-solid fa-arrow-right"></i></span></label>
-            <label class="downleft"><input type="checkbox" name="downleft" ${directions.includes("downleft") ? "checked" : ""}><span><i class="fa-solid fa-arrow-down-left"></i></span></label>
-            <label class="down"><input type="checkbox" name="down" ${directions.includes("down") ? "checked" : ""}><span><i class="fa-solid fa-arrow-down"></i></span></label>
-            <label class="downright"><input type="checkbox" name="downright" ${directions.includes("downright") ? "checked" : ""}><span><i class="fa-solid fa-arrow-down-right"></i></span></label>
-          </div>
-      `,
-      buttons: [{
-        action: "ok",
-        label: "OK",
-        default: true,
-        callback: (event, button, dialog) => {
-          const checked = $(dialog.element).find('.directional-chooser input[type="checkbox"]:checked').toArray().map(el=>el.name).filter(n=>n!=="all");
-          resolve(checked ?? null);
-        },
-      }],
-      close: () => resolve(null),
-    }).catch(()=>{
-      resolve(null);
-    });
-  });
-
-  return selectedDirections;
-}
-
-async function ShowPopup(username, message) {
-  return foundry.applications.api.DialogV2.prompt({
-    window: { title: `Message From: ${username}` },
-    content: message,
-  });
-}
-
-async function ShowGMPopup(message) {
-  if (game.user.isGM) {
-    return ShowPopup("Yourself", message);
-  }
-  return socket.current().executeAsGM("showPopup", game.user.name, message);
-}
-
-export async function RefreshTokenIndicators() {
-  return socket.current().executeForEveryone("refreshTokenIndicators");
-}
-
-
 
 export function register() {
-  const module = game.modules.get(MODULENAME);
-  module.api ??= {};
-  module.api.scripts = {
+  const MODULE = game.modules.get(MODULENAME);
+  MODULE.api ??= {};
+  MODULE.api.scripts = {
     PokemonCenter,
     GrassShake,
     TokenReact,
@@ -1269,26 +1533,30 @@ export function register() {
     CatchPokemon,
     SummonPokemon,
     SummonWildPokemon,
+    RetrievePokemon,
     IndicateDamage,
-    Interact,
-    TokenHasDirection,
-    UserPaintArea,
-    UserChooseDirections,
     UseFieldMove,
     TriggerRockSmash,
     TriggerCut,
     TriggerClimb,
     TriggerWhirlpool,
-    PickUpItem,
-    ShowGMPopup,
-    RefreshTokenIndicators,
+    EvolveAnimation,
+    Fishing,
   };
 
-  socket.registerSocket("deleteTile", DeleteTile);
   socket.registerSocket("triggerRockSmash", async (tileId)=>TriggerRockSmash(await fromUuid(tileId)));
   socket.registerSocket("triggerCut", async (tileId)=>TriggerCut(await fromUuid(tileId)));
   socket.registerSocket("triggerWhirlpool", async (tileId)=>TriggerWhirlpool(await fromUuid(tileId)));
 
-  socket.registerSocket("showPopup", async (username, message)=>ShowPopup(await fromUuid(tileId)));
-  socket.registerSocket("refreshTokenIndicators", async ()=>canvas?.tokens?.objects?.children?.forEach(t=>t._drawIndicators()));
+  socket.registerSocket("evolveAnimationPopup", (beforeSrc, afterSrc, cycles, cycleMs) => new EvolveAnimationDialog({ beforeSrc, afterSrc, cycles, cycleMs }).play());
+  socket.registerSocket("evolveAnimationScene", _evolveSceneLocal);
 }
+
+export function registerAfterDependencies() {
+  const MODULE = game.modules.get(MODULENAME);
+  const DGA = game.modules.get(DGANAME);
+  MODULE.api.scripts = {
+    ...(DGA?.api?.scripts ?? {}),
+    ...MODULE.api.scripts,
+  };
+};
