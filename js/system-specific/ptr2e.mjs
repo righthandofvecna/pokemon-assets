@@ -87,6 +87,25 @@ async function OnCreateChatMessage(message) {
     game.modules.get("pokemon-assets").api.scripts.IndicateDamage(target, token, lowHp);
     return;
   }
+
+  //
+  // Handle Move Animations (via generic pokemon-assets.playMoveAnimation hook)
+  //
+  if (message.type === "attack" && message.system?.action) {
+    const source = message.actor;
+    const targets = (message.system?.targets ?? [])
+      .map(t => t?.token ?? t?.actor ?? t)
+      .filter(Boolean);
+    const move = message.system.action.slug ?? message.system.action.name;
+    if (source && move) {
+      Hooks.callAll("pokemon-assets.playMoveAnimation", {
+        move,
+        source,
+        targets,
+      });
+    }
+    return;
+  }
 }
 
 

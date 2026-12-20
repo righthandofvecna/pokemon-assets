@@ -86,6 +86,30 @@ async function OnCreateChatMessage(message) {
     game.modules.get("pokemon-assets").api.scripts.IndicateDamage(target, token, lowHp);
     return;
   }
+
+  //
+  // Handle Move Animations
+  //
+  if (message?.flags?.ptu?.context?.type === "attack-roll") {
+    const context = message.flags.ptu.context;
+    const origin = await fromUuid(message?.flags?.ptu?.origin?.uuid ?? context?.origin?.uuid ?? "").catch(() => null);
+    if (!origin || origin.type !== "move") return;
+    const scene = game.scenes?.get(message.speaker?.scene) ?? game.scenes?.active;
+    const sourceTokenId = context.token ?? message.speaker?.token;
+    const source = (sourceTokenId ? scene?.tokens?.get(sourceTokenId) : null)
+      ?? (typeof sourceTokenId === "string" ? await fromUuid(sourceTokenId).catch(() => null) : null)
+      ?? scene?.tokens?.find(t => t.actorId === context.actor);
+    const targets = (context.targets ?? [])
+      .map(t => t.token ?? t.actor)
+      .filter(Boolean);
+    if (!source) return;
+    Hooks.callAll("pokemon-assets.playMoveAnimation", {
+      move: origin,
+      source,
+      targets,
+    });
+    return;
+  }
 }
 
 

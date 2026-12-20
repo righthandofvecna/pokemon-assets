@@ -312,6 +312,12 @@ export function register() {
   Hooks.on("updateActor", OnUpdateActor);
   Hooks.on("renderPokeroleActorSheet", OnRenderPokeroleActorSheet);
 
+  // Move animation hook scaffold:
+  // Once hooked to Pokerole's move chat card / roll event, call:
+  //   Hooks.callAll("pokemon-assets.playMoveAnimation", { move, source, targets });
+  // where `move` is the move name or Item, `source` is the attacker Token/Actor,
+  // and `targets` is an array of target Tokens/Actors (or empty for self-targeted moves).
+
   const module = game.modules.get(MODULENAME);
   module.api ??= {};
   const api = module.api;

@@ -290,7 +290,8 @@ export class AnimationSettings extends ArbitrarySettingsMenu {
 	static SETTINGS_TO_INCLUDE = [
 		"playDamageAnimation",
 		"playCaptureAnimation",
-		"playSummonAnimation",	
+		"playSummonAnimation",
+		"playMoveAnimations",
 		"showCaughtIndicator",
 		"ownedPokemonCatchable",
 		"showShinyIndicator",
@@ -345,6 +346,16 @@ export class AnimationSettings extends ArbitrarySettingsMenu {
 			requiresReload: false,
 			config: false,
 			hint: "When a Pokemon token is added to the scene, play either a Pokeball release animation, or a Tall Grass animation."
+		});
+
+		game.settings.register(MODULENAME, "playMoveAnimations", {
+			name: "Play Move Animations",
+			default: true,
+			type: Boolean,
+			scope: "world",
+			requiresReload: false,
+			config: false,
+			hint: "When a move is used, play its animation if one exists."
 		});
 
 		game.settings.register(MODULENAME, "showCaughtIndicator", {
