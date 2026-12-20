@@ -130,7 +130,7 @@ export function rotateShape(shape, times = 0) {
  * Load item images and derive grid shapes from their opacity.
  * Falls back to predefined shapes if image loading fails.
  * @param {string[]} uuids Foundry Item UUIDs (determines count)
- * @returns {Promise<{ uuid: string, shape: boolean[][], name: string, img: string|null }[]>}
+ * @returns {Promise<{ uuid: string, shape: boolean[][], rotation: number, name: string, img: string|null }[]>}
  */
 export async function assignShapesToItems(uuids) {
   const results = await Promise.all(uuids.map(async (uuid) => {
@@ -159,6 +159,7 @@ export async function assignShapesToItems(uuids) {
     return {
       uuid,
       shape: rotateShape(shape, rotation),
+      rotation,
       name,
       img,
     };

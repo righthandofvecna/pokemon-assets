@@ -74,7 +74,8 @@ export function register() {
   api.logic.IsAlpha ??= (actor)=>actor?.effects?.contents?.some(i=>i.name === "Alpha") ?? false;
   api.logic.isPokemon ??= (token)=>token?.texture?.src?.includes("/pmd-overworld/") ?? false;
 
-  api.logic.fishingDefaults ??= {}
+  api.logic.fishingDefaults ??= {};
+  api.logic.miningDefaults ??= {};
   api.logic.CanTokenMoveThrough ??= (movingToken, blockingToken)=>false;
   
   api.scripts ??= {};

@@ -87,33 +87,49 @@ function isWithinRadius(senderTokenId, receiverTokenId, sceneId, radius) {
   const grid = scene.grid;
   const dx = Math.abs(senderToken.x - receiverToken.x) / grid.size;
   const dy = Math.abs(senderToken.y - receiverToken.y) / grid.size;
-  const dist = Math.sqrt(dx * dx + dy * dy);
-
-  return dist <= radius;
+  return Math.hypot(dx, dy) <= radius;
 }
 
 // --- Socket Handlers ---
 
-function onMiningHit({ userId, x, y, sceneId, tokenId }) {
+function onMiningHit({ x, y, sceneId, tokenId }) {
   for (const app of activeMiners) {
     if (!app.tokenId || !app.nearbyRadius) continue;
-
-    // Check proximity
     if (!isWithinRadius(tokenId, app.tokenId, sceneId, app.nearbyRadius)) continue;
-
-    // Apply assist hit to the model and renderer
-    const result = app.model.assistHit(x, y);
-    app.renderer?.showAssistHit(x, y, result);
+    app.handleAssistHit(x, y);
   }
 }
 
-function onMiningStart({ userId, sceneId, tokenId }) {
-  // Could display a visual indicator that a nearby player started mining
-  // For now, no-op — the assist hits are the main feature
+function onMiningStart() {
+  // Reserved for optional nearby-player indicator UI
 }
 
-function onMiningEnd({ userId, sceneId, tokenId }) {
-  // Could remove visual indicator
+function onMiningEnd() {
+  // Reserved for optional nearby-player indicator UI
+}
+
+/**
+ * Delete a completed Mining Spot tile (runs directly for GM, via socket otherwise).
+ * @param {string} tileUuid
+ */
+export async function completeMiningSpot(tileUuid) {
+  if (!tileUuid) return;
+  if (game.user.isGM) {
+    await onCompleteMiningSpot(tileUuid);
+    return;
+  }
+  const socket = current();
+  if (socket?.functions?.has("completeMiningSpot")) {
+    await socket.executeAsGM("completeMiningSpot", tileUuid);
+  }
+}
+
+async function onCompleteMiningSpot(tileUuid) {
+  if (!tileUuid) return;
+  const tile = await fromUuid(tileUuid).catch(() => null);
+  if (tile?.documentName === "Tile") {
+    await tile.delete();
+  }
 }
 
 /**
@@ -123,4 +139,5 @@ export function register() {
   registerSocket("miningHit", onMiningHit);
   registerSocket("miningStart", onMiningStart);
   registerSocket("miningEnd", onMiningEnd);
+  registerSocket("completeMiningSpot", onCompleteMiningSpot);
 }

@@ -1,1 +1,25 @@
-<div class="mining-canvas-container"></div>
+<div class="mining-shell">
+  <div class="mining-canvas-container"></div>
+  <div class="mining-toolbar">
+    <div class="mining-status">
+      <span class="mining-found-label">{{foundLabel}}</span>
+      <span class="mining-found-count" data-mining-found>{{foundCount}} / {{totalItems}}</span>
+    </div>
+    <div class="mining-tools">
+      <button type="button" class="mining-tool-btn mining-tool-pick active" data-action="selectTool" data-tool="pick" title="{{pickTitle}}">
+        <img src="{{pickImg}}" alt="{{pickLabel}}">
+        <span class="mining-tool-meta">
+          <span class="mining-tool-name">{{pickLabel}}</span>
+          <span class="mining-tool-cost">-{{pickCost}}</span>
+        </span>
+      </button>
+      <button type="button" class="mining-tool-btn mining-tool-hammer" data-action="selectTool" data-tool="hammer" title="{{hammerTitle}}">
+        <img src="{{hammerImg}}" alt="{{hammerLabel}}">
+        <span class="mining-tool-meta">
+          <span class="mining-tool-name">{{hammerLabel}}</span>
+          <span class="mining-tool-cost">-{{hammerCost}}</span>
+        </span>
+      </button>
+    </div>
+  </div>
+</div>

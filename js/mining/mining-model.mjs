@@ -21,6 +21,7 @@ export const Tool = Object.freeze({ PICK: "pick", HAMMER: "hammer" });
  * @property {string} name shape name / item name
  * @property {string|null} img item image path
  * @property {boolean[][]} shape rotated shape
+ * @property {number} rotation number of 90° clockwise rotations (0-3)
  * @property {number} originX grid X of top-left cell
  * @property {number} originY grid Y of top-left cell
  * @property {boolean} found whether fully uncovered
@@ -129,6 +130,7 @@ export class MiningGrid {
         name: def.name,
         img: def.img ?? null,
         shape: def.shape,
+        rotation: def.rotation ?? 0,
         originX: placed.x,
         originY: placed.y,
         found: false,
@@ -200,44 +202,47 @@ export class MiningGrid {
     return this.cells[y]?.[x] ?? null;
   }
 
+  get foundCount() {
+    return this.items.filter(it => it.found).length;
+  }
+
+  get allFound() {
+    return this.items.length > 0 && this.items.every(it => it.found);
+  }
+
   /**
-   * Perform a hit at (x, y) with the given tool.
+   * Get the cells affected by a tool strike at (x, y) and their damage strength.
    * @param {number} x
    * @param {number} y
    * @param {Tool} tool
-   * @returns {HitResult|null} null if game is already over
+   * @returns {{ x: number, y: number, strength: number }[]}
    */
-  hit(x, y, tool) {
-    if (this.gameOver) return null;
-
-    const cost = tool === Tool.HAMMER ? this.hammerCost : this.pickCost;
-
-    // Build damage map: { "x,y": depthReduction }
-    const damageMap = new Map();
-    const addDamage = (cx, cy, amount) => {
-      const key = `${cx},${cy}`;
-      damageMap.set(key, Math.max(damageMap.get(key) ?? 0, amount));
-    };
+  getAffectedCells(x, y, tool) {
+    const cells = [{ x, y, strength: 2 }];
+    const ortho = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+    const diag = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
 
     if (tool === Tool.PICK) {
-      addDamage(x, y, 2);
-      for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-        addDamage(x + dx, y + dy, 1);
-      }
+      for (const [dx, dy] of ortho) cells.push({ x: x + dx, y: y + dy, strength: 1 });
     } else {
-      addDamage(x, y, 2);
-      for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-        addDamage(x + dx, y + dy, 2);
-      }
-      for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-        addDamage(x + dx, y + dy, 1);
-      }
+      for (const [dx, dy] of ortho) cells.push({ x: x + dx, y: y + dy, strength: 2 });
+      for (const [dx, dy] of diag) cells.push({ x: x + dx, y: y + dy, strength: 1 });
     }
+    return cells;
+  }
 
-    // Check for iron in directly-hit or revealed cells to block adjacent damage
-    const ironHit = this.#resolveIronBlocking(x, y, damageMap);
+  #buildDamageMap(x, y, tool) {
+    const damageMap = new Map();
+    for (const { x: cx, y: cy, strength } of this.getAffectedCells(x, y, tool)) {
+      const key = `${cx},${cy}`;
+      damageMap.set(key, Math.max(damageMap.get(key) ?? 0, strength));
+    }
+    return damageMap;
+  }
 
-    // Apply damage
+  #applyDamage(hitX, hitY, damageMap) {
+    const ironHit = this.#resolveIronBlocking(hitX, hitY, damageMap);
+
     const damaged = [];
     const revealed = [];
     for (const [key, reduction] of damageMap) {
@@ -255,19 +260,33 @@ export class MiningGrid {
       }
     }
 
-    // Increment stress
-    this.stress += cost;
-    const collapsed = this.stress >= this.stressMax;
-    if (collapsed) {
-      this.collapsed = true;
+    const foundItems = this.#checkFoundItems();
+    if (this.allFound) {
       this.gameOver = true;
     }
 
-    // Check for newly found items
-    const foundItems = this.#checkFoundItems();
+    return { damaged, revealed, foundItems, ironHit };
+  }
 
-    // Check win condition: all items found
-    if (this.items.length > 0 && this.items.every(it => it.found)) {
+  /**
+   * Perform a hit at (x, y) with the given tool.
+   * @param {number} x
+   * @param {number} y
+   * @param {Tool} tool
+   * @returns {HitResult|null} null if game is already over
+   */
+  hit(x, y, tool) {
+    if (this.gameOver) return null;
+
+    const cost = tool === Tool.HAMMER ? this.hammerCost : this.pickCost;
+    const damageMap = this.#buildDamageMap(x, y, tool);
+    const { damaged, revealed, foundItems, ironHit } = this.#applyDamage(x, y, damageMap);
+
+    // Increment stress
+    this.stress = Math.min(this.stressMax, this.stress + cost);
+    const collapsed = this.stress >= this.stressMax;
+    if (collapsed) {
+      this.collapsed = true;
       this.gameOver = true;
     }
 
@@ -283,41 +302,8 @@ export class MiningGrid {
   assistHit(x, y) {
     if (this.gameOver) return null;
 
-    const damageMap = new Map();
-    const addDamage = (cx, cy, amount) => {
-      const key = `${cx},${cy}`;
-      damageMap.set(key, Math.max(damageMap.get(key) ?? 0, amount));
-    };
-
-    addDamage(x, y, 2);
-    for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-      addDamage(x + dx, y + dy, 1);
-    }
-
-    const ironHit = this.#resolveIronBlocking(x, y, damageMap);
-
-    const damaged = [];
-    const revealed = [];
-    for (const [key, reduction] of damageMap) {
-      const [cx, cy] = key.split(",").map(Number);
-      const cell = this.getCell(cx, cy);
-      if (!cell || cell.depth <= 0) continue;
-
-      const oldDepth = cell.depth;
-      cell.depth = Math.max(0, cell.depth - reduction);
-      if (cell.depth !== oldDepth) {
-        damaged.push({ x: cx, y: cy, oldDepth, newDepth: cell.depth });
-        if (cell.depth === 0) {
-          revealed.push({ x: cx, y: cy });
-        }
-      }
-    }
-
-    const foundItems = this.#checkFoundItems();
-
-    if (this.items.length > 0 && this.items.every(it => it.found)) {
-      this.gameOver = true;
-    }
+    const damageMap = this.#buildDamageMap(x, y, Tool.PICK);
+    const { damaged, revealed, foundItems, ironHit } = this.#applyDamage(x, y, damageMap);
 
     return { damaged, revealed, foundItems, ironHit, stress: this.stress, collapsed: false };
   }

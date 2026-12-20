@@ -1,15 +1,17 @@
 /**
  * PIXI-based renderer for the DPPt mining minigame.
- * Renders the grid, items, iron, tools, stress bar, and animations.
+ * Renders the crack bar, grid, rotated items, connected iron plates, hover preview,
+ * tool strike animations, debris particles, and end-of-game banner.
  */
 
 import { Tool } from "./mining-model.mjs";
 import { MODULENAME } from "../utils.mjs";
 
-const CELL_SIZE = 32; // pixels per grid cell
+export const CELL_SIZE = 32; // pixels per grid cell
+export const STRESS_BAR_HEIGHT = 28; // top crack bar height
+
 const IMG_BASE = `modules/${MODULENAME}/img/mining`;
 
-// Individual wall tile images (16×16 originals, drawn scaled to CELL_SIZE)
 // Depth mapping: 1 = lightest (dirt_crack), 6 = heaviest (rock_pebble_3)
 const WALL_TILE_PATHS = {
   1: `${IMG_BASE}/dirt_crack.png`,
@@ -19,80 +21,96 @@ const WALL_TILE_PATHS = {
   5: `${IMG_BASE}/rock_pebble_2.png`,
   6: `${IMG_BASE}/rock_pebble_3.png`,
 };
+
 const BG_TILE_PATH = `${IMG_BASE}/background_tile.png`;
-const PICK_PATH = `${IMG_BASE}/pickaxe.png`;
-const HAMMER_PATH = `${IMG_BASE}/hammer.png`;
+const PICK_IDLE_PATH = `${IMG_BASE}/pickaxe_idle.png`;
+const PICK_STRIKE_PATH = `${IMG_BASE}/pickaxe_strike.png`;
+const HAMMER_IDLE_PATH = `${IMG_BASE}/hammer_idle.png`;
+const HAMMER_STRIKE_PATH = `${IMG_BASE}/hammer_strike.png`;
+
+// Deterministic pseudo-random helper for consistent iron/wall speckles
+function cellHash(x, y, salt = 0) {
+  let n = Math.imul(x + 17, 374761393) + Math.imul(y + 31, 668265263) + Math.imul(salt + 7, 1274126177);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 0xffffffff;
+}
 
 export class MiningRenderer {
   /**
    * @param {HTMLElement} container DOM element to attach the PIXI canvas to
    * @param {import("./mining-model.mjs").MiningGrid} model
-   * @param {Object} opts
-   * @param {Function} opts.onHit callback(x, y, tool) when the player clicks a cell
-   * @param {Function} opts.onToolChange callback(tool) when tool switches
+   * @param {Object} [opts={}]
+   * @param {Function} [opts.onHit] callback(x, y, tool) when the player clicks a cell
    */
-  constructor(container, model, { onHit, onToolChange } = {}) {
+  constructor(container, model, { onHit } = {}) {
     this.container = container;
     this.model = model;
     this.onHit = onHit;
-    this.onToolChange = onToolChange;
     this.currentTool = Tool.PICK;
     this.destroyed = false;
 
-    // PIXI containers
     this.app = null;
-    /** @type {Object<string, PIXI.Texture>} wall depth textures keyed by depth 1-6 */
+    /** @type {Object<string, PIXI.Texture>} */
     this.wallTextures = {};
-    /** @type {PIXI.Texture} background tile for excavated cells */
+    /** @type {PIXI.Texture|null} */
     this.bgTexture = null;
-    /** @type {PIXI.Texture} */
-    this.pickTexture = null;
-    /** @type {PIXI.Texture} */
-    this.hammerTexture = null;
+    /** @type {{ idle: PIXI.Texture|null, strike: PIXI.Texture|null }} */
+    this.pickTextures = { idle: null, strike: null };
+    /** @type {{ idle: PIXI.Texture|null, strike: PIXI.Texture|null }} */
+    this.hammerTextures = { idle: null, strike: null };
 
-    /** @type {PIXI.Container} */
+    // Layers
+    this.boardContainer = null;
+    this.bgLayer = null;
     this.itemLayer = null;
-    /** @type {PIXI.Container} */
     this.gridLayer = null;
-    /** @type {PIXI.Container} */
     this.effectLayer = null;
-    /** @type {PIXI.Container} */
     this.uiLayer = null;
 
-    // Grid sprite references for updates
-    this.cellSprites = []; // [y][x]
+    // Grid sprite refs [y][x]
+    this.cellSprites = [];
 
-    // Stress bar
-    this.stressBarSprites = [];
+    // Crack bar
+    this.crackGraphics = null;
+    this.stressDangerOverlay = null;
 
-    // Cursor
-    this.cursorSprite = null;
+    // Cursor highlight
     this.cursorHighlight = null;
     this.hoveredCell = null;
   }
 
   /**
-   * Initialize and render the mining grid.
+   * Switch active tool and refresh cursor preview if hovering.
+   * @param {Tool} tool
+   */
+  setTool(tool) {
+    if (tool !== Tool.PICK && tool !== Tool.HAMMER) return;
+    this.currentTool = tool;
+    if (this.hoveredCell && this.cursorHighlight && !this.model.gameOver) {
+      this.#drawCursorHighlight(this.hoveredCell.x, this.hoveredCell.y);
+    }
+  }
+
+  /**
+   * Initialize and render the mining board.
    */
   async init() {
     const gridW = this.model.width * CELL_SIZE;
     const gridH = this.model.height * CELL_SIZE;
-    const stressBarH = 24;
-    const toolBarH = 48;
     const totalW = gridW;
-    const totalH = gridH + stressBarH + toolBarH;
+    const totalH = STRESS_BAR_HEIGHT + gridH;
 
     this.app = new PIXI.Application({
       width: totalW,
       height: totalH,
-      backgroundColor: 0x3a9e9e,
+      backgroundColor: 0x3b2f26,
       resolution: 1,
       antialias: false,
       roundPixels: true,
     });
     this.container.appendChild(this.app.view);
 
-    // Load individual tile textures
     const loadTex = async (path) => {
       const tex = await PIXI.Assets.load(path);
       const base = tex instanceof PIXI.Texture ? tex.baseTexture : tex;
@@ -102,36 +120,45 @@ export class MiningRenderer {
 
     const loadPromises = [];
     for (const [depth, path] of Object.entries(WALL_TILE_PATHS)) {
-      loadPromises.push(loadTex(path).then(t => { this.wallTextures[depth] = t; }));
+      loadPromises.push(loadTex(path).then((t) => { this.wallTextures[depth] = t; }));
     }
-    loadPromises.push(loadTex(BG_TILE_PATH).then(t => { this.bgTexture = t; }));
-    loadPromises.push(loadTex(PICK_PATH).then(t => { this.pickTexture = t; }));
-    loadPromises.push(loadTex(HAMMER_PATH).then(t => { this.hammerTexture = t; }));
+    loadPromises.push(loadTex(BG_TILE_PATH).then((t) => { this.bgTexture = t; }));
+    loadPromises.push(loadTex(PICK_IDLE_PATH).then((t) => { this.pickTextures.idle = t; }));
+    loadPromises.push(loadTex(PICK_STRIKE_PATH).then((t) => { this.pickTextures.strike = t; }));
+    loadPromises.push(loadTex(HAMMER_IDLE_PATH).then((t) => { this.hammerTextures.idle = t; }));
+    loadPromises.push(loadTex(HAMMER_STRIKE_PATH).then((t) => { this.hammerTextures.strike = t; }));
     await Promise.all(loadPromises);
 
-    // Build layers — order matters: bg → items → grid → effects → ui
+    if (this.destroyed || !this.app) return;
+
+    // Board container shifted below the crack bar so shakes affect the whole wall cleanly
+    this.boardContainer = new PIXI.Container();
+    this.boardContainer.y = STRESS_BAR_HEIGHT;
+
     this.bgLayer = new PIXI.Container();
     this.itemLayer = new PIXI.Container();
     this.gridLayer = new PIXI.Container();
     this.effectLayer = new PIXI.Container();
     this.uiLayer = new PIXI.Container();
 
-    this.app.stage.addChild(this.bgLayer);
-    this.app.stage.addChild(this.itemLayer);
-    this.app.stage.addChild(this.gridLayer);
-    this.app.stage.addChild(this.effectLayer);
+    this.boardContainer.addChild(this.bgLayer);
+    this.boardContainer.addChild(this.itemLayer);
+    this.boardContainer.addChild(this.gridLayer);
+    this.boardContainer.addChild(this.effectLayer);
+
+    this.app.stage.addChild(this.boardContainer);
     this.app.stage.addChild(this.uiLayer);
 
-    this.#renderBackground(gridW, gridH);
+    this.#renderBackground();
     await this.#renderItems();
+    if (this.destroyed || !this.app) return;
+
     this.#renderGrid();
-    this.#renderStressBar(gridH);
-    this.#renderToolBar(gridH + stressBarH);
-    this.#setupInteraction();
+    this.#renderCrackBar(gridW);
+    this.#setupInteraction(gridW, gridH);
   }
 
-  #renderBackground(gridW, gridH) {
-    // Tile the background across the entire grid area so excavated cells show it
+  #renderBackground() {
     for (let y = 0; y < this.model.height; y++) {
       for (let x = 0; x < this.model.width; x++) {
         const sprite = new PIXI.Sprite(this.bgTexture);
@@ -145,67 +172,112 @@ export class MiningRenderer {
   }
 
   async #renderItems() {
-    // Load and render each item's image, stretched to fill its shape bounding box
+    // Render buried items aligned to their rotation and bounding box
     for (const item of this.model.items) {
       const shapeW = item.shape[0].length;
       const shapeH = item.shape.length;
+      const rot = ((item.rotation ?? 0) % 4 + 4) % 4;
+      const oddRot = rot % 2 === 1;
 
       if (item.img) {
         try {
           const tex = await PIXI.Assets.load(item.img);
+          if (this.destroyed || !this.app) return;
           const baseTex = tex instanceof PIXI.Texture ? tex.baseTexture : tex;
           baseTex.scaleMode = PIXI.SCALE_MODES.NEAREST;
           const itemTex = tex instanceof PIXI.Texture ? tex : new PIXI.Texture(baseTex);
 
           const sprite = new PIXI.Sprite(itemTex);
-          sprite.x = item.originX * CELL_SIZE;
-          sprite.y = item.originY * CELL_SIZE;
-          sprite.width = shapeW * CELL_SIZE;
-          sprite.height = shapeH * CELL_SIZE;
+          sprite.anchor.set(0.5, 0.5);
+          sprite.x = (item.originX + shapeW / 2) * CELL_SIZE;
+          sprite.y = (item.originY + shapeH / 2) * CELL_SIZE;
+          sprite.width = (oddRot ? shapeH : shapeW) * CELL_SIZE;
+          sprite.height = (oddRot ? shapeW : shapeH) * CELL_SIZE;
+          sprite.rotation = rot * (Math.PI / 2);
           this.itemLayer.addChild(sprite);
           continue;
-        } catch { /* fall through to placeholder */ }
+        } catch {
+          // Fall through to placeholder
+        }
       }
 
-      // Fallback: colored cells
-      const color = 0xdd8844;
+      // Fallback placeholder matching exact shape cells
       for (let sy = 0; sy < shapeH; sy++) {
         for (let sx = 0; sx < shapeW; sx++) {
           if (!item.shape[sy][sx]) continue;
           const g = new PIXI.Graphics();
-          g.beginFill(color);
-          g.drawRect(
+          g.beginFill(0xdd8844);
+          g.drawRoundedRect(
             (item.originX + sx) * CELL_SIZE + 2,
             (item.originY + sy) * CELL_SIZE + 2,
-            CELL_SIZE - 4, CELL_SIZE - 4
+            CELL_SIZE - 4,
+            CELL_SIZE - 4,
+            4
           );
           g.endFill();
+          g.lineStyle(1, 0xffe0aa, 0.6);
+          g.drawRoundedRect(
+            (item.originX + sx) * CELL_SIZE + 3,
+            (item.originY + sy) * CELL_SIZE + 3,
+            CELL_SIZE - 6,
+            CELL_SIZE - 6,
+            3
+          );
           this.itemLayer.addChild(g);
         }
       }
     }
 
-    // Iron pieces as dark grey cells
+    // Connected iron plates using model.getIronConnections(x, y)
     for (const iron of this.model.irons) {
       for (let sy = 0; sy < iron.shape.length; sy++) {
         for (let sx = 0; sx < iron.shape[sy].length; sx++) {
           if (!iron.shape[sy][sx]) continue;
+          const gx = iron.originX + sx;
+          const gy = iron.originY + sy;
+          const px = gx * CELL_SIZE;
+          const py = gy * CELL_SIZE;
+          const conn = this.model.getIronConnections(gx, gy);
+
           const g = new PIXI.Graphics();
-          g.beginFill(0x666666);
-          g.drawRect(
-            (iron.originX + sx) * CELL_SIZE,
-            (iron.originY + sy) * CELL_SIZE,
-            CELL_SIZE, CELL_SIZE
-          );
+
+          // Base metallic slab
+          g.beginFill(0x7c7b78);
+          g.drawRect(px, py, CELL_SIZE, CELL_SIZE);
           g.endFill();
-          // Add a metallic highlight
-          g.beginFill(0x888888);
-          g.drawRect(
-            (iron.originX + sx) * CELL_SIZE + 2,
-            (iron.originY + sy) * CELL_SIZE + 2,
-            CELL_SIZE - 8, CELL_SIZE - 8
-          );
+
+          // Subtle pixel speckles
+          for (let i = 0; i < 6; i++) {
+            const h1 = cellHash(gx, gy, i * 2);
+            const h2 = cellHash(gx, gy, i * 2 + 1);
+            const sxPos = px + 4 + Math.floor(h1 * (CELL_SIZE - 10));
+            const syPos = py + 4 + Math.floor(h2 * (CELL_SIZE - 10));
+            const light = i % 2 === 0;
+            g.beginFill(light ? 0xa3a19b : 0x5c5b58, 0.8);
+            g.drawRect(sxPos, syPos, 2, 2);
+            g.endFill();
+          }
+
+          // Top/left highlight bevel on exposed edges
+          g.beginFill(0xb0aea8);
+          if (!conn.top) g.drawRect(px, py + 2, CELL_SIZE, 2);
+          if (!conn.left) g.drawRect(px + 2, py, 2, CELL_SIZE);
           g.endFill();
+
+          // Bottom/right shadow bevel on exposed edges
+          g.beginFill(0x52504c);
+          if (!conn.bottom) g.drawRect(px, py + CELL_SIZE - 4, CELL_SIZE, 2);
+          if (!conn.right) g.drawRect(px + CELL_SIZE - 4, py, 2, CELL_SIZE);
+          g.endFill();
+
+          // Dark outer outline on exposed edges
+          g.beginFill(0x2f2d2a);
+          if (!conn.top) g.drawRect(px, py, CELL_SIZE, 2);
+          if (!conn.bottom) g.drawRect(px, py + CELL_SIZE - 2, CELL_SIZE, 2);
+          if (!conn.left) g.drawRect(px, py, 2, CELL_SIZE);
+          if (!conn.right) g.drawRect(px + CELL_SIZE - 2, py, 2, CELL_SIZE);
+          g.endFill();
+
           this.itemLayer.addChild(g);
         }
       }
@@ -227,6 +299,21 @@ export class MiningRenderer {
         this.cellSprites[y][x] = sprite;
       }
     }
+
+    // Subtle crisp grid lines so cells read clearly
+    const gridLines = new PIXI.Graphics();
+    gridLines.lineStyle(1, 0x2a1f16, 0.22);
+    const gridW = this.model.width * CELL_SIZE;
+    const gridH = this.model.height * CELL_SIZE;
+    for (let x = 1; x < this.model.width; x++) {
+      gridLines.moveTo(x * CELL_SIZE, 0);
+      gridLines.lineTo(x * CELL_SIZE, gridH);
+    }
+    for (let y = 1; y < this.model.height; y++) {
+      gridLines.moveTo(0, y * CELL_SIZE);
+      gridLines.lineTo(gridW, y * CELL_SIZE);
+    }
+    this.gridLayer.addChild(gridLines);
   }
 
   #getWallTexture(depth) {
@@ -234,120 +321,104 @@ export class MiningRenderer {
     return this.wallTextures[depth] ?? this.wallTextures[6] ?? PIXI.Texture.EMPTY;
   }
 
-  #renderStressBar(yOffset) {
-    this.stressBarY = yOffset;
-    const barWidth = this.model.width * CELL_SIZE;
-    const segmentCount = this.model.stressMax;
-    const segmentW = Math.max(2, barWidth / segmentCount);
-
-    // Background bar
+  #renderCrackBar(barWidth) {
+    // Rock-colored top bar background
     const bg = new PIXI.Graphics();
-    bg.beginFill(0x333333);
-    bg.drawRect(0, yOffset, barWidth, 20);
+    bg.beginFill(0xa68e67);
+    bg.drawRect(0, 0, barWidth, STRESS_BAR_HEIGHT - 2);
     bg.endFill();
-    this.uiLayer.addChild(bg);
 
-    this.stressBarSprites = [];
-    for (let i = 0; i < segmentCount; i++) {
-      const seg = new PIXI.Graphics();
-      const xPos = i * segmentW;
-      seg.beginFill(0x44aa44);
-      seg.drawRect(xPos + 1, yOffset + 2, segmentW - 2, 16);
-      seg.endFill();
-      seg.visible = false;
-      this.uiLayer.addChild(seg);
-      this.stressBarSprites.push(seg);
+    // Subtle top bevel & bottom ledge
+    bg.beginFill(0xc2aa82);
+    bg.drawRect(0, 0, barWidth, 3);
+    bg.endFill();
+    bg.beginFill(0x6e5b3f);
+    bg.drawRect(0, STRESS_BAR_HEIGHT - 5, barWidth, 3);
+    bg.endFill();
+    bg.beginFill(0x2a1f16);
+    bg.drawRect(0, STRESS_BAR_HEIGHT - 2, barWidth, 2);
+    bg.endFill();
+
+    // Decorative rock speckles across the crack bar
+    const speckCount = Math.floor(barWidth / 14);
+    for (let i = 0; i < speckCount; i++) {
+      const sx = 6 + Math.floor(cellHash(i, 3, 11) * (barWidth - 12));
+      const sy = 5 + Math.floor(cellHash(i, 5, 19) * (STRESS_BAR_HEIGHT - 12));
+      bg.beginFill(i % 2 === 0 ? 0x8d7652 : 0xbba37a, 0.7);
+      bg.drawRect(sx, sy, 3, 2);
+      bg.endFill();
     }
 
-    // Border
-    const border = new PIXI.Graphics();
-    border.lineStyle(2, 0xaaaaaa);
-    border.drawRect(0, yOffset, barWidth, 20);
-    this.uiLayer.addChild(border);
+    this.uiLayer.addChild(bg);
+
+    this.stressDangerOverlay = new PIXI.Graphics();
+    this.stressDangerOverlay.beginFill(0xff3b2f, 0.18);
+    this.stressDangerOverlay.drawRect(0, 0, barWidth, STRESS_BAR_HEIGHT - 2);
+    this.stressDangerOverlay.endFill();
+    this.stressDangerOverlay.visible = false;
+    this.uiLayer.addChild(this.stressDangerOverlay);
+
+    this.crackGraphics = new PIXI.Graphics();
+    this.uiLayer.addChild(this.crackGraphics);
+    this.#updateCrackBar(0);
   }
 
-  #renderToolBar(yOffset) {
-    const gridW = this.model.width * CELL_SIZE;
+  #updateCrackBar(stress) {
+    if (!this.crackGraphics) return;
+    const g = this.crackGraphics;
+    g.clear();
 
-    // Pick button
-    this.pickBtn = this.#createToolButton(
-      this.pickTexture, "Pick (1)", gridW / 2 - 80, yOffset + 4, Tool.PICK
-    );
+    const barWidth = this.model.width * CELL_SIZE;
+    const ratio = Math.max(0, Math.min(1, stress / Math.max(1, this.model.stressMax)));
+    this.stressDangerOverlay.visible = ratio >= 0.75;
 
-    // Hammer button
-    this.hammerBtn = this.#createToolButton(
-      this.hammerTexture, "Hammer (4)", gridW / 2 + 16, yOffset + 4, Tool.HAMMER
-    );
+    if (ratio <= 0) return;
 
-    this.#updateToolHighlight();
+    // Jagged zig-zag crack advancing from right to left (DPPt style)
+    const step = 12;
+    const midY = Math.floor((STRESS_BAR_HEIGHT - 2) / 2);
+    const crackLength = Math.max(step, ratio * barWidth);
+    const startX = barWidth;
+    const endX = Math.max(0, barWidth - crackLength);
+
+    const points = [];
+    let x = startX;
+    let idx = 0;
+    while (x > endX) {
+      const yOffset = idx === 0 ? 0 : (idx % 2 === 1 ? -6 : 6);
+      points.push({ x, y: midY + yOffset });
+      x -= step;
+      idx++;
+    }
+    points.push({ x: endX, y: midY + (idx % 2 === 1 ? -4 : 4) });
+
+    // Light bevel edge below the crack
+    g.lineStyle(2, 0xe0cda8, 0.55);
+    g.moveTo(points[0].x, points[0].y + 3);
+    for (let i = 1; i < points.length; i++) {
+      g.lineTo(points[i].x, points[i].y + 3);
+    }
+
+    // Dark crack interior
+    g.lineStyle(ratio >= 0.75 ? 5 : 4, 0x2b2019, 1);
+    g.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+      g.lineTo(points[i].x, points[i].y);
+    }
+
+    // Deep inner core
+    g.lineStyle(2, ratio >= 0.85 ? 0x4b120e : 0x160f0b, 1);
+    g.moveTo(points[0].x, points[0].y + 1);
+    for (let i = 1; i < points.length; i++) {
+      g.lineTo(points[i].x, points[i].y + 1);
+    }
   }
 
-  #createToolButton(texture, label, x, y, tool) {
-    const container = new PIXI.Container();
-    container.x = x;
-    container.y = y;
-    container.eventMode = "static";
-    container.cursor = "pointer";
-
-    // Background
-    const bg = new PIXI.Graphics();
-    bg.beginFill(0x555555);
-    bg.drawRoundedRect(0, 0, 64, 40, 4);
-    bg.endFill();
-    container.addChild(bg);
-
-    // Icon
-    const icon = new PIXI.Sprite(texture);
-    icon.x = 4;
-    icon.y = 4;
-    icon.width = 32;
-    icon.height = 32;
-    container.addChild(icon);
-
-    // Cost label
-    const text = new PIXI.Text(
-      label.split("(")[1]?.replace(")", "") ?? "",
-      { fontSize: 12, fill: 0xffffff, fontFamily: "monospace" },
-    );
-    text.x = 38;
-    text.y = 14;
-    container.addChild(text);
-
-    container.on("pointerdown", () => {
-      this.currentTool = tool;
-      this.#updateToolHighlight();
-      this.onToolChange?.(tool);
-    });
-
-    container.bg = bg;
-    this.uiLayer.addChild(container);
-    return container;
-  }
-
-  #updateToolHighlight() {
-    const activeBg = 0x886622;
-    const inactiveBg = 0x555555;
-    this.pickBtn.bg.clear();
-    this.pickBtn.bg.beginFill(this.currentTool === Tool.PICK ? activeBg : inactiveBg);
-    this.pickBtn.bg.drawRoundedRect(0, 0, 64, 40, 4);
-    this.pickBtn.bg.endFill();
-
-    this.hammerBtn.bg.clear();
-    this.hammerBtn.bg.beginFill(this.currentTool === Tool.HAMMER ? activeBg : inactiveBg);
-    this.hammerBtn.bg.drawRoundedRect(0, 0, 64, 40, 4);
-    this.hammerBtn.bg.endFill();
-  }
-
-  #setupInteraction() {
-    // Make the grid interactive
+  #setupInteraction(gridW, gridH) {
     this.gridLayer.eventMode = "static";
-    this.gridLayer.hitArea = new PIXI.Rectangle(
-      0, 0,
-      this.model.width * CELL_SIZE,
-      this.model.height * CELL_SIZE
-    );
+    this.gridLayer.cursor = "crosshair";
+    this.gridLayer.hitArea = new PIXI.Rectangle(0, 0, gridW, gridH);
 
-    // Cursor highlight
     this.cursorHighlight = new PIXI.Graphics();
     this.cursorHighlight.visible = false;
     this.effectLayer.addChild(this.cursorHighlight);
@@ -355,12 +426,18 @@ export class MiningRenderer {
     this.gridLayer.on("pointermove", (e) => this.#onPointerMove(e));
     this.gridLayer.on("pointerdown", (e) => this.#onPointerDown(e));
     this.gridLayer.on("pointerleave", () => {
-      this.cursorHighlight.visible = false;
+      if (this.cursorHighlight) this.cursorHighlight.visible = false;
       this.hoveredCell = null;
     });
   }
 
   #onPointerMove(e) {
+    if (this.model.gameOver) {
+      this.cursorHighlight.visible = false;
+      this.hoveredCell = null;
+      return;
+    }
+
     const pos = e.getLocalPosition(this.gridLayer);
     const gx = Math.floor(pos.x / CELL_SIZE);
     const gy = Math.floor(pos.y / CELL_SIZE);
@@ -380,28 +457,24 @@ export class MiningRenderer {
     g.clear();
     g.visible = true;
 
-    const affected = this.#getAffectedCells(gx, gy, this.currentTool);
+    const isHammer = this.currentTool === Tool.HAMMER;
+    const fill = isHammer ? 0xff7744 : 0x55aaff;
+    const border = isHammer ? 0xffaa66 : 0xaaddff;
+
+    const affected = this.model.getAffectedCells(gx, gy, this.currentTool);
     for (const { x, y, strength } of affected) {
       if (x < 0 || x >= this.model.width || y < 0 || y >= this.model.height) continue;
-      const a = strength === 2 ? 0.35 : 0.2;
-      g.beginFill(0xffff00, a);
+      const isCenter = x === gx && y === gy;
+      const alpha = isCenter ? 0.34 : strength === 2 ? 0.24 : 0.14;
+      g.beginFill(fill, alpha);
       g.drawRect(x * CELL_SIZE, y * CELL_SIZE, CELL_SIZE, CELL_SIZE);
       g.endFill();
+      if (isCenter) {
+        g.lineStyle(2, border, 0.85);
+        g.drawRect(x * CELL_SIZE + 1, y * CELL_SIZE + 1, CELL_SIZE - 2, CELL_SIZE - 2);
+        g.lineStyle(0);
+      }
     }
-  }
-
-  #getAffectedCells(x, y, tool) {
-    const cells = [{ x, y, strength: 2 }];
-    const ortho = [[0, -1], [0, 1], [-1, 0], [1, 0]];
-    const diag = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-
-    if (tool === Tool.PICK) {
-      for (const [dx, dy] of ortho) cells.push({ x: x + dx, y: y + dy, strength: 1 });
-    } else {
-      for (const [dx, dy] of ortho) cells.push({ x: x + dx, y: y + dy, strength: 2 });
-      for (const [dx, dy] of diag) cells.push({ x: x + dx, y: y + dy, strength: 1 });
-    }
-    return cells;
   }
 
   #onPointerDown(e) {
@@ -411,7 +484,6 @@ export class MiningRenderer {
     const gy = Math.floor(pos.y / CELL_SIZE);
 
     if (gx < 0 || gx >= this.model.width || gy < 0 || gy >= this.model.height) return;
-
     this.onHit?.(gx, gy, this.currentTool);
   }
 
@@ -420,34 +492,36 @@ export class MiningRenderer {
    * @param {import("./mining-model.mjs").HitResult} result
    * @param {number} hitX
    * @param {number} hitY
+   * @param {Tool} [tool=this.currentTool]
    */
-  async applyHitResult(result, hitX, hitY) {
-    if (!result) return;
+  async applyHitResult(result, hitX, hitY, tool = this.currentTool) {
+    if (!result || this.destroyed) return;
 
-    // Play crack animation at hit point
-    this.#playCrackEffect(hitX, hitY);
+    this.#playToolSwing(hitX, hitY, tool, false);
+    this.#playHitBurst(hitX, hitY, tool);
+    this.#playDebrisParticles(hitX, hitY, tool === Tool.HAMMER ? 8 : 5);
+    this.#playMicroShake(tool === Tool.HAMMER ? 5 : 2.5, tool === Tool.HAMMER ? 10 : 6);
 
-    // Update damaged cells
     for (const { x, y, newDepth } of result.damaged) {
       const sprite = this.cellSprites[y]?.[x];
       if (!sprite) continue;
       sprite.texture = this.#getWallTexture(newDepth);
     }
 
-    // Iron hit effect
     if (result.ironHit) {
       this.#playIronDing(hitX, hitY);
     }
 
-    // Item found sparkle
     for (const item of result.foundItems) {
       this.#playItemFoundEffect(item);
     }
 
-    // Update stress bar
-    this.#updateStressBar(result.stress);
+    this.#updateCrackBar(result.stress);
 
-    // Collapse
+    if (this.model.gameOver && this.cursorHighlight) {
+      this.cursorHighlight.visible = false;
+    }
+
     if (result.collapsed) {
       await this.#playCollapseAnimation();
     }
@@ -460,64 +534,210 @@ export class MiningRenderer {
    * @param {import("./mining-model.mjs").HitResult} result
    */
   async showAssistHit(x, y, result) {
-    // Show assist pickaxe as a tinted sprite
-    const pick = new PIXI.Sprite(this.pickTexture ?? PIXI.Texture.EMPTY);
-    pick.x = x * CELL_SIZE;
-    pick.y = y * CELL_SIZE;
-    pick.width = CELL_SIZE;
-    pick.height = CELL_SIZE;
-    pick.alpha = 0.6;
-    pick.tint = 0x88bbff;
-    this.effectLayer.addChild(pick);
+    if (!result || this.destroyed) return;
 
-    // Update cells
-    if (result) {
-      for (const { x: cx, y: cy, newDepth } of result.damaged) {
-        const sprite = this.cellSprites[cy]?.[cx];
-        if (!sprite) continue;
-        sprite.texture = this.#getWallTexture(newDepth);
-      }
+    this.#playToolSwing(x, y, Tool.PICK, true);
+    this.#playHitBurst(x, y, Tool.PICK);
+    this.#playDebrisParticles(x, y, 4);
 
-      for (const item of result.foundItems) {
-        this.#playItemFoundEffect(item);
-      }
-
-      if (result.ironHit) {
-        this.#playIronDing(x, y);
-      }
+    for (const { x: cx, y: cy, newDepth } of result.damaged) {
+      const sprite = this.cellSprites[cy]?.[cx];
+      if (!sprite) continue;
+      sprite.texture = this.#getWallTexture(newDepth);
     }
 
-    // Fade out assist pickaxe
-    let alpha = 0.8;
-    const fade = () => {
-      alpha -= 0.05;
-      if (alpha <= 0) {
-        this.effectLayer.removeChild(pick);
-        pick.destroy();
-        return;
-      }
-      pick.alpha = alpha;
-      requestAnimationFrame(fade);
-    };
-    requestAnimationFrame(fade);
+    for (const item of result.foundItems) {
+      this.#playItemFoundEffect(item);
+    }
+
+    if (result.ironHit) {
+      this.#playIronDing(x, y);
+    }
+
+    if (this.model.gameOver && this.cursorHighlight) {
+      this.cursorHighlight.visible = false;
+    }
+  }
+
+  /**
+   * Display a centered win/collapse banner over the mining grid.
+   * @param {string} text
+   * @param {number} [accentColor=0xffffff]
+   */
+  showEndBanner(text, accentColor = 0xffffff) {
+    if (this.destroyed || !this.effectLayer) return;
+
+    const gridW = this.model.width * CELL_SIZE;
+    const gridH = this.model.height * CELL_SIZE;
+    const bannerW = Math.min(gridW - 32, 280);
+    const bannerH = 54;
+    const bx = (gridW - bannerW) / 2;
+    const by = (gridH - bannerH) / 2;
+
+    const container = new PIXI.Container();
+    const bg = new PIXI.Graphics();
+    bg.beginFill(0x1f1928, 0.9);
+    bg.lineStyle(2, accentColor, 0.95);
+    bg.drawRoundedRect(bx, by, bannerW, bannerH, 8);
+    bg.endFill();
+    container.addChild(bg);
+
+    const label = new PIXI.Text(text, {
+      fontSize: 18,
+      fontWeight: "bold",
+      fill: accentColor,
+      fontFamily: "sans-serif",
+      align: "center",
+    });
+    label.anchor.set(0.5);
+    label.x = gridW / 2;
+    label.y = gridH / 2;
+    container.addChild(label);
+
+    this.effectLayer.addChild(container);
   }
 
   // --- Animation Effects ---
 
-  #playCrackEffect(x, y) {
-    const crack = new PIXI.Graphics();
-    crack.beginFill(0xffffff, 0.7);
-    crack.drawRect(x * CELL_SIZE + 4, y * CELL_SIZE + 4, CELL_SIZE - 8, CELL_SIZE - 8);
-    crack.endFill();
-    this.effectLayer.addChild(crack);
+  #playToolSwing(x, y, tool, isAssist) {
+    const texSet = tool === Tool.HAMMER ? this.hammerTextures : this.pickTextures;
+    if (!texSet.idle || !texSet.strike || !this.effectLayer) return;
+
+    const sprite = new PIXI.Sprite(texSet.idle);
+    sprite.anchor.set(0.5, 0.5);
+    const cx = (x + 0.5) * CELL_SIZE + 8;
+    const cy = (y + 0.5) * CELL_SIZE - 4;
+    sprite.x = cx;
+    sprite.y = cy;
+    sprite.width = CELL_SIZE + 8;
+    sprite.height = CELL_SIZE + 8;
+    if (isAssist) {
+      sprite.tint = 0x88ccff;
+      sprite.alpha = 0.85;
+    }
+    this.effectLayer.addChild(sprite);
 
     let frame = 0;
+    const total = 14;
     const animate = () => {
+      if (this.destroyed || !this.app) return;
       frame++;
-      crack.alpha = 0.7 * (1 - frame / 8);
-      if (frame >= 8) {
-        this.effectLayer.removeChild(crack);
-        crack.destroy();
+      if (frame === 4) {
+        sprite.texture = texSet.strike;
+        sprite.x = cx - 4;
+        sprite.y = cy + 6;
+      } else if (frame >= 9) {
+        sprite.alpha = (isAssist ? 0.85 : 1) * (1 - (frame - 9) / (total - 9));
+      }
+      if (frame >= total) {
+        sprite.parent?.removeChild(sprite);
+        sprite.destroy();
+        return;
+      }
+      requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+  }
+
+  #playHitBurst(x, y, tool) {
+    if (!this.effectLayer) return;
+    const cx = (x + 0.5) * CELL_SIZE;
+    const cy = (y + 0.5) * CELL_SIZE;
+    const isHammer = tool === Tool.HAMMER;
+    const color = isHammer ? 0xffaa66 : 0x99ccff;
+
+    const burst = new PIXI.Graphics();
+    this.effectLayer.addChild(burst);
+
+    let frame = 0;
+    const total = isHammer ? 12 : 10;
+    const animate = () => {
+      if (this.destroyed || !this.app) return;
+      frame++;
+      const t = frame / total;
+      burst.clear();
+      if (isHammer) {
+        const radius = 6 + t * 22;
+        burst.lineStyle(3 * (1 - t) + 1, color, 1 - t);
+        burst.drawCircle(cx, cy, radius);
+      } else {
+        const len = 4 + t * 14;
+        burst.lineStyle(2, color, 1 - t);
+        burst.moveTo(cx - len, cy);
+        burst.lineTo(cx + len, cy);
+        burst.moveTo(cx, cy - len);
+        burst.lineTo(cx, cy + len);
+      }
+      if (frame >= total) {
+        burst.parent?.removeChild(burst);
+        burst.destroy();
+        return;
+      }
+      requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+  }
+
+  #playDebrisParticles(x, y, count) {
+    if (!this.effectLayer) return;
+    const cx = (x + 0.5) * CELL_SIZE;
+    const cy = (y + 0.5) * CELL_SIZE;
+    const colors = [0xc2a878, 0x8d7652, 0x6e5b3f, 0xd8c39b];
+
+    const particles = Array.from({ length: count }, (_, i) => {
+      const g = new PIXI.Graphics();
+      const size = 2 + Math.floor(Math.random() * 3);
+      g.beginFill(colors[i % colors.length]);
+      g.drawRect(0, 0, size, size);
+      g.endFill();
+      g.x = cx;
+      g.y = cy;
+      this.effectLayer.addChild(g);
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.2 + Math.random() * 2.4;
+      return {
+        g,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1.8,
+      };
+    });
+
+    let frame = 0;
+    const total = 18;
+    const animate = () => {
+      if (this.destroyed || !this.app) return;
+      frame++;
+      const alpha = 1 - frame / total;
+      for (const p of particles) {
+        p.vy += 0.25;
+        p.g.x += p.vx;
+        p.g.y += p.vy;
+        p.g.alpha = alpha;
+      }
+      if (frame >= total) {
+        for (const p of particles) {
+          p.g.parent?.removeChild(p.g);
+          p.g.destroy();
+        }
+        return;
+      }
+      requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+  }
+
+  #playMicroShake(intensity, frames) {
+    if (!this.boardContainer) return;
+    let frame = 0;
+    const animate = () => {
+      if (this.destroyed || !this.app || !this.boardContainer) return;
+      frame++;
+      const fade = 1 - frame / frames;
+      this.boardContainer.x = (Math.random() - 0.5) * intensity * fade;
+      this.boardContainer.y = STRESS_BAR_HEIGHT + (Math.random() - 0.5) * intensity * fade;
+      if (frame >= frames) {
+        this.boardContainer.x = 0;
+        this.boardContainer.y = STRESS_BAR_HEIGHT;
         return;
       }
       requestAnimationFrame(animate);
@@ -526,18 +746,27 @@ export class MiningRenderer {
   }
 
   #playIronDing(x, y) {
+    if (!this.effectLayer) return;
+    const cx = (x + 0.5) * CELL_SIZE;
+    const cy = (y + 0.5) * CELL_SIZE;
+
     const flash = new PIXI.Graphics();
-    flash.beginFill(0xffffff, 0.6);
-    flash.drawRect(x * CELL_SIZE - 2, y * CELL_SIZE - 2, CELL_SIZE + 4, CELL_SIZE + 4);
-    flash.endFill();
     this.effectLayer.addChild(flash);
 
     let frame = 0;
+    const total = 12;
     const animate = () => {
+      if (this.destroyed || !this.app) return;
       frame++;
-      flash.alpha = 0.6 * (1 - frame / 10);
-      if (frame >= 10) {
-        this.effectLayer.removeChild(flash);
+      const t = frame / total;
+      flash.clear();
+      flash.lineStyle(2, 0xffffff, 1 - t);
+      const r = 4 + t * 18;
+      flash.drawCircle(cx, cy, r);
+      flash.moveTo(cx - r, cy - r * 0.6);
+      flash.lineTo(cx + r, cy + r * 0.6);
+      if (frame >= total) {
+        flash.parent?.removeChild(flash);
         flash.destroy();
         return;
       }
@@ -547,22 +776,34 @@ export class MiningRenderer {
   }
 
   #playItemFoundEffect(item) {
+    if (!this.effectLayer) return;
     const cx = (item.originX + item.shape[0].length / 2) * CELL_SIZE;
     const cy = (item.originY + item.shape.length / 2) * CELL_SIZE;
-
-    // Simple expanding ring sparkle
     const sparkle = new PIXI.Graphics();
     this.effectLayer.addChild(sparkle);
 
     let frame = 0;
+    const total = 26;
     const animate = () => {
+      if (this.destroyed || !this.app) return;
       frame++;
-      const radius = frame * 2;
+      const t = frame / total;
       sparkle.clear();
-      sparkle.lineStyle(2, 0xffff44, 1 - frame / 20);
-      sparkle.drawCircle(cx, cy, radius);
-      if (frame >= 20) {
-        this.effectLayer.removeChild(sparkle);
+      sparkle.lineStyle(3 * (1 - t) + 1, 0xffee55, 1 - t);
+      sparkle.drawCircle(cx, cy, 8 + t * 34);
+
+      // 4 orbiting star points
+      for (let i = 0; i < 4; i++) {
+        const angle = (i * Math.PI) / 2 + t * 2.2;
+        const px = cx + Math.cos(angle) * (10 + t * 26);
+        const py = cy + Math.sin(angle) * (10 + t * 26);
+        sparkle.beginFill(0xffffff, 1 - t);
+        sparkle.drawRect(px - 2, py - 2, 4, 4);
+        sparkle.endFill();
+      }
+
+      if (frame >= total) {
+        sparkle.parent?.removeChild(sparkle);
         sparkle.destroy();
         return;
       }
@@ -571,48 +812,26 @@ export class MiningRenderer {
     requestAnimationFrame(animate);
   }
 
-  #updateStressBar(stress) {
-    for (let i = 0; i < this.stressBarSprites.length; i++) {
-      const seg = this.stressBarSprites[i];
-      const filled = i < stress;
-      seg.visible = filled;
-      if (filled) {
-        const t = i / this.model.stressMax;
-        const r = Math.min(255, Math.floor(t * 2 * 255));
-        const g = Math.min(255, Math.floor((1 - t) * 2 * 255));
-        const color = (r << 16) | (g << 8) | 0x22;
-        seg.clear();
-        const segW = Math.max(2, (this.model.width * CELL_SIZE) / this.model.stressMax);
-        seg.beginFill(color);
-        seg.drawRect(i * segW + 1, this.stressBarY + 2, segW - 2, 16);
-        seg.endFill();
-      }
-    }
-  }
-
   async #playCollapseAnimation() {
-    // Shake the grid
-    const origX = this.gridLayer.x;
-    const origY = this.gridLayer.y;
+    if (!this.boardContainer || !this.effectLayer) return;
     let frame = 0;
-    return new Promise(resolve => {
+    return new Promise((resolve) => {
       const shake = () => {
+        if (this.destroyed || !this.app || !this.boardContainer) {
+          resolve();
+          return;
+        }
         frame++;
-        const intensity = Math.max(0, 8 - frame * 0.2);
-        this.gridLayer.x = origX + (Math.random() - 0.5) * intensity;
-        this.gridLayer.y = origY + (Math.random() - 0.5) * intensity;
-        this.itemLayer.x = this.gridLayer.x;
-        this.itemLayer.y = this.gridLayer.y;
+        const intensity = Math.max(0, 10 - frame * 0.25);
+        this.boardContainer.x = (Math.random() - 0.5) * intensity;
+        this.boardContainer.y = STRESS_BAR_HEIGHT + (Math.random() - 0.5) * intensity;
 
         if (frame >= 40) {
-          this.gridLayer.x = origX;
-          this.gridLayer.y = origY;
-          this.itemLayer.x = origX;
-          this.itemLayer.y = origY;
+          this.boardContainer.x = 0;
+          this.boardContainer.y = STRESS_BAR_HEIGHT;
 
-          // Darken everything
           const overlay = new PIXI.Graphics();
-          overlay.beginFill(0x000000, 0.5);
+          overlay.beginFill(0x000000, 0.55);
           overlay.drawRect(0, 0, this.model.width * CELL_SIZE, this.model.height * CELL_SIZE);
           overlay.endFill();
           this.effectLayer.addChild(overlay);
