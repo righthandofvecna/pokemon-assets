@@ -18,17 +18,18 @@ export class Migration_1_0_2 extends Migration {
   }
 
   static async updateTile(tile, tileData) {
-    tileData.flags ??= {};
     if (tileData.flags?.[DGANAME]?.script) {
       const signMatch = SIGN_RE.exec(tileData.flags[DGANAME].script);
-      if (!signMatch) return tileData;
+      if (!signMatch) return null;
       const { content } = signMatch.groups;
-      tileData.flags[DGANAME].script = `game.modules.get("dylans-general-automations")?.api?.scripts?.FooterDialogPrompt({ content: "${content}"});`
+      const script = `game.modules.get("dylans-general-automations")?.api?.scripts?.FooterDialogPrompt({ content: "${content}"});`;
       const { signMessage } = game.modules.get(DGANAME).api.crypto;
-      const signature = JSON.stringify(await signMessage(tileData.flags[DGANAME].script));
-      tileData.flags[DGANAME] ??= {};
-      tileData.flags[DGANAME].signature = signature;
+      const signature = JSON.stringify(await signMessage(script));
+      return {
+        [`flags.${DGANAME}.script`]: script,
+        [`flags.${DGANAME}.signature`]: signature,
+      };
     }
-    return tileData;
+    return null;
   }
 }
