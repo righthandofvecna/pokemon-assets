@@ -342,94 +342,107 @@ function ActorCry(actor) {
 }
 
 
-function ExtendTokenImageRuleElement() {
-  const TokenImageRuleElement = CONFIG.PTU.rule.elements.builtin.TokenImage;
-  if (!TokenImageRuleElement) return;
+function copySpritesheetFields(target, data) {
+  if (typeof data.spritesheet !== "boolean") return;
+  target.spritesheet = data.spritesheet;
+  if (typeof data.animationframes === "number" && data.animationframes > 0) {
+    target.animationframes = data.animationframes;
+  }
+  if (typeof data.sheetstyle === "string") {
+    target.sheetstyle = data.sheetstyle;
+  }
+  if (typeof data.separateidle === "boolean") {
+    target.separateidle = data.separateidle;
+  }
+}
 
-  /**
-   * Extends the TokenImageRuleElement to add support for spritesheets and mega evolutions
-   */
-  class TokenImageRuleElementPA extends TokenImageRuleElement {
-    constructor(data, item, options = {}) {
-      const { spritesheet, sheetstyle, animationframes, separateidle } = data;
-      super(data, item, options);
+function getTokenAlterationImage(rule) {
+  if (rule.img == null) return null;
+  if (typeof rule.img === "string" && !rule.img.includes("{")) return rule.img;
+  const resolved = rule.resolveValue(rule.img, 0, { evaluate: false });
+  return typeof resolved === "string" ? resolved : null;
+}
 
-      if (typeof spritesheet === "boolean") {
-        this.spritesheet = spritesheet;
+function tryOverrideMegaEvolutionSprite(actor, imageSrc) {
+  const basename = imageSrc.substring(imageSrc.lastIndexOf("/") + 1, imageSrc.lastIndexOf("."));
+  const alternateForm = basename?.substring(basename.indexOf("_") + 1);
+  const species = actor.itemTypes.species?.at(0);
+  if (!alternateForm || !species) return false;
 
-        if (typeof animationframes === "number" && animationframes > 0) {
-          this.animationframes = animationframes;
-        }
+  const actorUpdates = _getPrototypeTokenUpdates(actor, species, alternateForm);
+  const updates = foundry.utils.expandObject(actorUpdates)?.prototypeToken ?? {};
+  if (!updates.texture && !updates.flags?.[DATNAME]?.sheetsrc) return false;
 
-        if (typeof sheetstyle === "string") {
-          this.sheetstyle = sheetstyle;
-        }
+  actor.synthetics.tokenOverrides = foundry.utils.mergeObject(actor.synthetics.tokenOverrides, updates);
+  return true;
+}
 
-        if (typeof separateidle === "boolean") {
-          this.separateidle = separateidle;
-        }
-      }
+function applyTokenImageOverrides(rule, imageSrc) {
+  if (!imageSrc || typeof imageSrc !== "string") return;
+
+  const { tokenOverrides } = rule.actor.synthetics;
+
+  if (rule.spritesheet === true) {
+    tokenOverrides.flags ??= {};
+    tokenOverrides.flags[DATNAME] ??= {};
+    tokenOverrides.flags[DATNAME].spritesheet = true;
+    for (const key of ["sheetstyle", "animationframes", "separateidle"]) {
+      if (rule[key] !== undefined) tokenOverrides.flags[DATNAME][key] = rule[key];
     }
-
-    afterPrepareData(...args) {
-      super.afterPrepareData(...args);
-      if (!this.test()) return;
-
-      if (!this.value) return;
-
-      if (this.spritesheet === true) {
-        this.actor.synthetics.tokenOverrides.flags ??= {};
-        this.actor.synthetics.tokenOverrides.flags[DATNAME] ??= {};
-        this.actor.synthetics.tokenOverrides.flags[DATNAME].spritesheet = true;
-        if (this.sheetstyle !== undefined) {
-          this.actor.synthetics.tokenOverrides.flags[DATNAME].sheetstyle = this.sheetstyle;
-        }
-        if (this.animationframes !== undefined) {
-          this.actor.synthetics.tokenOverrides.flags[DATNAME].animationframes = this.animationframes;
-        }
-        if (this.separateidle !== undefined) {
-          this.actor.synthetics.tokenOverrides.flags[DATNAME].separateidle = this.separateidle;
-        }
-        return;
-      }
-
-      // if we're updating the texture to something defined in pokemon-assets, do that
-      if (PokemonSheets.hasSheetSettings(this.value)) {
-        this.actor.synthetics.tokenOverrides = foundry.utils.mergeObject(this.actor.synthetics.tokenOverrides, _getTokenChangesForSpritesheet(this.value));
-        return;
-      }
-
-      if (game.settings.get(MODULENAME, "autoOverrideMegaEvolutionSprite")) {
-        // check if this is a mega evolution that we have a sprite for
-        const foundMegaEvo = (()=>{
-          const basename = this.value?.substring(this.value.lastIndexOf("/")+1, this.value.lastIndexOf("."));
-          if (!basename) return false;
-
-          const alternateForm = basename.substring(basename.indexOf("_")+1);
-          if (!alternateForm) return false;
-
-          const species = this.actor.itemTypes.species?.at(0);
-          if (!species) return false;
-
-          const actorUpdates = _getPrototypeTokenUpdates(this.actor, species, alternateForm);
-          const updates = foundry.utils.expandObject(actorUpdates)?.prototypeToken ?? {};
-          if (!updates.texture && !updates.flags?.[DATNAME]?.sheetsrc) return false;
-
-          this.actor.synthetics.tokenOverrides = foundry.utils.mergeObject(this.actor.synthetics.tokenOverrides, updates);
-          return true;
-        })();
-        if (foundMegaEvo) return;
-      }
-
-      // if not, disable spritesheet processing
-      this.actor.synthetics.tokenOverrides.flags ??= {};
-      this.actor.synthetics.tokenOverrides.flags[DATNAME] ??= { spritesheet: false };
-      this.actor.synthetics.tokenOverrides.rotation ??= 0; // force rotation to be 0
-    }
+    return;
   }
 
-  CONFIG.PTU.rule.elements.builtin.TokenImage = TokenImageRuleElementPA;
-};
+  // if we're updating the texture to something defined in pokemon-assets, do that
+  if (PokemonSheets.hasSheetSettings(imageSrc)) {
+    rule.actor.synthetics.tokenOverrides = foundry.utils.mergeObject(
+      tokenOverrides,
+      _getTokenChangesForSpritesheet(imageSrc),
+    );
+    return;
+  }
+
+  if (game.settings.get(MODULENAME, "autoOverrideMegaEvolutionSprite")) {
+    if (tryOverrideMegaEvolutionSprite(rule.actor, imageSrc)) return;
+  }
+
+  // if not, disable spritesheet processing
+  tokenOverrides.flags ??= {};
+  tokenOverrides.flags[DATNAME] ??= { spritesheet: false };
+  tokenOverrides.rotation ??= 0; // force rotation to be 0
+}
+
+function ExtendTokenImageRuleElement() {
+  const builtins = CONFIG.PTU.rule.elements.builtin;
+  if (!builtins) return;
+
+  if (builtins.TokenImage) {
+    builtins.TokenImage = class TokenImageRuleElementPA extends builtins.TokenImage {
+      constructor(data, item, options = {}) {
+        super(data, item, options);
+        copySpritesheetFields(this, data);
+      }
+
+      afterPrepareData(...args) {
+        super.afterPrepareData(...args);
+        if (this.test()) applyTokenImageOverrides(this, this.value);
+      }
+    };
+  }
+
+  if (builtins.TokenAlteration) {
+    builtins.TokenAlteration = class TokenAlterationRuleElementPA extends builtins.TokenAlteration {
+      constructor(data, item, options = {}) {
+        super(data, item, options);
+        copySpritesheetFields(this, data);
+      }
+
+      afterPrepareData(...args) {
+        super.afterPrepareData(...args);
+        if (this.test()) applyTokenImageOverrides(this, getTokenAlterationImage(this));
+      }
+    };
+  }
+}
 
 /**
  * Overridden for the purposes of mega evolutions, setting flags
