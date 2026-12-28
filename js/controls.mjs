@@ -325,11 +325,10 @@ async function CreateTrainer(regionConfig) {
 
   // create the document
   const trainerData = {
-    type: "executeScript",
-    name: `Trainer Watch: ${currentScene.tokens.find(t=>t.uuid === tokenUuid)?.name ?? "Unknown"}`,
+    type: `${DGANAME}.ambush`,
+    name: `Ambush: ${currentScene.tokens.find(t=>t.uuid === tokenUuid)?.name ?? "Unknown"}`,
     system: {
-      events: ["tokenEnter"],
-      source: `await game.modules.get("${MODULENAME}")?.api?.scripts?.TrainerEyesMeet?.(await fromUuid("${tokenUuid}"), ...arguments);`
+      tokenUuid,
     }
   };
   await regionConfig.options.document.createEmbeddedDocuments("RegionBehavior", [trainerData]);

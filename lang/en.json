@@ -209,6 +209,28 @@
             "evasion.Label": "EVA",
             "eva.Label": "EVA",
             "critRate.Label": "CRIT"
+        },
+        "Mining": {
+            "Title": "Mining",
+            "Collapsed": "{name}'s wall collapsed!",
+            "AllFound": "{name} found everything!",
+            "CollapsedBanner": "Wall Collapsed!",
+            "AllFoundBanner": "All Items Found!",
+            "FoundLabel": "Found",
+            "Found": "Found {found} of {total} items.",
+            "NothingFound": "Nothing was found.",
+            "ToolPick": "Pick",
+            "ToolHammer": "Hammer",
+            "Place": {
+                "Title": "Place Mining Spot",
+                "Reroll": "Reroll",
+                "ItemCount": "Items to Roll",
+                "IronCount": "Iron Pieces",
+                "StressMax": "Max Stress",
+                "Solid": "Solid (blocks movement)",
+                "Items": "Buried Items",
+                "Confirm": "Place Spot"
+            }
         }
     },
     "SCENE.TABS.SHEET.puzzle": "Puzzle",

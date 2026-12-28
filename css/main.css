@@ -300,6 +300,142 @@ body.game:is(.performance-low, .noblur) .dga.footer-dialog .window-content {
     transform: translateY(0px);
   }
 }
+.mining-app .window-content {
+  padding: 8px;
+  background: #2f2620;
+  overflow: hidden;
+}
+.mining-app .mining-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+.mining-app .mining-canvas-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  border: 2px solid #5a483a;
+  border-radius: 3px;
+  background: #3b2f26;
+  box-shadow: inset 0 0 0 1px #1f1712;
+}
+.mining-app .mining-canvas-container canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+.mining-app .mining-toolbar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  background: #3d3128;
+  border: 2px solid #5a483a;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+.mining-app .mining-status {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  color: #f3e6cf;
+  padding-left: 4px;
+}
+.mining-app .mining-status .mining-found-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #c6b090;
+}
+.mining-app .mining-status .mining-found-count {
+  font-size: 14px;
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+}
+.mining-app .mining-tools {
+  display: flex;
+  gap: 6px;
+}
+.mining-app .mining-tool-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 4px;
+  border: 2px solid #1e1814;
+  color: #ffffff;
+  cursor: pointer;
+  height: 40px;
+  width: auto;
+  line-height: 1.1;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.08s ease;
+  filter: brightness(0.82);
+}
+.mining-app .mining-tool-btn img {
+  width: 28px;
+  height: 28px;
+  border: none;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+.mining-app .mining-tool-btn .mining-tool-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.mining-app .mining-tool-btn .mining-tool-name {
+  font-size: 12px;
+  font-weight: bold;
+}
+.mining-app .mining-tool-btn .mining-tool-cost {
+  font-size: 10px;
+  opacity: 0.9;
+}
+.mining-app .mining-tool-btn:hover {
+  filter: brightness(1);
+}
+.mining-app .mining-tool-btn:active {
+  transform: translateY(1px);
+}
+.mining-app .mining-tool-btn.mining-tool-pick {
+  background: linear-gradient(180deg, #2d62d9 0%, #1c3f99 100%);
+}
+.mining-app .mining-tool-btn.mining-tool-hammer {
+  background: linear-gradient(180deg, #d93b2d 0%, #992218 100%);
+}
+.mining-app .mining-tool-btn.active {
+  filter: brightness(1.08);
+  border-color: #ffe380;
+  box-shadow: 0 0 0 1px #ffe380, 0 0 8px rgba(255, 227, 128, 0.35);
+}
+.mining-results h3 {
+  margin-bottom: 0.3em;
+}
+.mining-results ul {
+  list-style: none;
+  padding: 0;
+}
+.mining-results ul li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+.mining-results ul li img {
+  border: none;
+  image-rendering: pixelated;
+}
+.mining-place-dialog {
+  min-width: 340px;
+}
+.mining-place-dialog .mining-reroll-btn {
+  flex: 0 0 auto;
+  width: auto;
+  white-space: nowrap;
+  padding: 0 10px;
+}
 .evolution-animation-dialog .window-content {
   background: black;
   padding: 0;

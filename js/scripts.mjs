@@ -190,6 +190,7 @@ async function TokenReact(token, reaction) {
 
 /**
  * When triggered, pause the game, react, and walk the provided token over to the triggering token
+ * @deprecated Use DGA's built-in Ambush Region behavior instead. Here for backwards-compatibility only
  * @param {*} token 
  * @param {*} scene 
  * @param {*} regionDocument 
@@ -205,8 +206,11 @@ async function TrainerEyesMeet(token, scene, regionDocument, regionBehavior, eve
   // pause game!
   game.togglePause(true, { broadcast: true });
 
-  // turn the token
-  const target = centerTokenMovement(token, event?.data?.movement);
+  // turn the token toward where the triggering token intersected the region
+  const findEntry = game.modules.get(DGANAME)?.api?.scripts?.findRegionEntryPoint;
+  const target = findEntry
+    ? findEntry(regionDocument, event?.data?.token, event?.data?.movement)
+    : centerTokenMovement(token, event?.data?.movement);
   if (!target) return;
   const dx = token.x - target.x;
   const dy = token.y - target.y;
@@ -233,10 +237,12 @@ async function TrainerEyesMeet(token, scene, regionDocument, regionBehavior, eve
   // new target location, just short of colliding with the target
   const nx = target.x + (Math.sign(dx) * sizeX);
   const ny = target.y + (Math.sign(dy) * sizeY);
-  await token.update({
-    x: nx,
-    y: ny,
-  });
+  if (nx !== token.x || ny !== token.y) {
+    await token.update({
+      x: nx,
+      y: ny,
+    });
+  }
 }
 
 /**
@@ -1559,4 +1565,7 @@ export function registerAfterDependencies() {
     ...(DGA?.api?.scripts ?? {}),
     ...MODULE.api.scripts,
   };
+  if (DGA?.api?.scripts) {
+    DGA.api.scripts.TokenReact = TokenReact;
+  }
 };

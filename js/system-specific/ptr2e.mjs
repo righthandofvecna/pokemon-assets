@@ -87,6 +87,25 @@ async function OnCreateChatMessage(message) {
     game.modules.get("pokemon-assets").api.scripts.IndicateDamage(target, token, lowHp);
     return;
   }
+
+  //
+  // Handle Move Animations (via generic pokemon-assets.playMoveAnimation hook)
+  //
+  if (message.type === "attack" && message.system?.action) {
+    const source = message.actor;
+    const targets = (message.system?.targets ?? [])
+      .map(t => t?.token ?? t?.actor ?? t)
+      .filter(Boolean);
+    const move = message.system.action.slug ?? message.system.action.name;
+    if (source && move) {
+      Hooks.callAll("pokemon-assets.playMoveAnimation", {
+        move,
+        source,
+        targets,
+      });
+    }
+    return;
+  }
 }
 
 
@@ -491,6 +510,19 @@ function TokenDocument_prepareDerivedData(wrapped, ...args) {
 }
 
 
+function ActorSpeciesName(actor) {
+  const species = actor?.itemTypes?.species?.[0];
+  let name = species?.name ?? actor?.name ?? null;
+  if (!name) return null;
+  const form = actor?.species?.form || species?.system?.form || "";
+  if (form) {
+    const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    name = name.replace(new RegExp(`[-\\s]+${escaped}$`, "i"), "");
+  }
+  name = name.replace(/-(alolan|galarian|hisuian|paldean)$/i, "");
+  return name.trim();
+}
+
 export function register() {
   if (early_isGM) {
     Hooks.on("createChatMessage", OnCreateChatMessage);
@@ -554,6 +586,7 @@ export function register() {
   api.logic.CanUseSurf ??= HasMoveFunction("surf");
 
   api.logic.ActorCry ??= ActorCry;
+  api.logic.ActorSpeciesName ??= ActorSpeciesName;
   api.logic.ActorCatchable ??= ActorCatchable;
   api.logic.ActorCatchKey ??= ActorCatchKey;
   api.logic.ActorCaught ??= ActorCaught;

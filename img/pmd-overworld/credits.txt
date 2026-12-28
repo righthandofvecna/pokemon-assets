@@ -158,7 +158,7 @@ AlexGroeger	<@!141718238336778241>
 Novie	<@!229363481852379136>	<https://twitter.com/themagolord>
 3Monika4	<@!270755102178934785>	<@270755102178934785>
 Orange	<@!304391035209908244>	https://linktr.ee/orangeoceann
-Gust	<@!861005464682889266>	https://twitter.com/Estelaris__
+Estelarists	<@!861005464682889266>	https://bsky.app/profile/estelarists.bsky.social
 Keldaan	<@!153547941401853952>	https://github.com/keldaan-ag
 	<@!970782000363474944>	
 Axcel	<@!662304890143375391>	
@@ -293,6 +293,7 @@ Ajifer	<@!1042498956082544640>	<@1042498956082544640>
 Johanne2	<@!225949425292410880>	https://github.com/Johanne2
 Kevin	<@!479925530129596426>	<@479925530129596426>
 jelEmerald	<@!1058057407592407081>	https://www.youtube.com/@jeltemreal
+RaccoonThePestic	<@!791346697719513118>	<@791346697719513118>
 radpeepo	<@!150308109489799169>	<https://linktr.ee/radpeepo>
 Crazy_Dragon	<@!605175889793253377>	https://www.reddit.com/user/FrontIndividual4188/submitted/
 Some_Shinx	<@!1519393734008115314>	<@1519393734008115314>

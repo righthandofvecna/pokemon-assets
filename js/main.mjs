@@ -18,7 +18,9 @@ import * as canvas from "./canvas.mjs";
 import * as filePicker from "./file-picker.mjs";
 import * as chat from "./chat.mjs";
 import * as moduleCompatibility from "./module-compatibility/index.mjs";
+import * as moveAnimations from "./move-animations.mjs";
 import * as system from "./system-specific/index.mjs";
+import * as mining from "./mining/index.mjs";
 import * as socket from "./socket.mjs";
 
 const SUBMODULES = [
@@ -40,7 +42,9 @@ const SUBMODULES = [
   ["filePicker", filePicker],
   ["chat", chat],
   ["moduleCompatibility", moduleCompatibility],
+  ["moveAnimations", moveAnimations],
   ["system", system],
+  ["mining", mining],
   ["socket", socket],
 ];
 

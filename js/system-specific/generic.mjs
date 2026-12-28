@@ -65,6 +65,7 @@ export function register() {
   api.logic.GetSummonSource ??= async (token) => null; // no trainer by default (wild)
 
   api.logic.ActorCry ??= (actor)=>null;
+  api.logic.ActorSpeciesName ??= (actor)=>actor?.name ?? null;
   api.logic.ActorCatchable ??= (actor)=>true;
   api.logic.ActorCatchKey ??= (actor)=>null;
   api.logic.ActorCaught ??= null;
@@ -73,7 +74,8 @@ export function register() {
   api.logic.IsAlpha ??= (actor)=>actor?.effects?.contents?.some(i=>i.name === "Alpha") ?? false;
   api.logic.isPokemon ??= (token)=>token?.texture?.src?.includes("/pmd-overworld/") ?? false;
 
-  api.logic.fishingDefaults ??= {}
+  api.logic.fishingDefaults ??= {};
+  api.logic.miningDefaults ??= {};
   api.logic.CanTokenMoveThrough ??= (movingToken, blockingToken)=>false;
   
   api.scripts ??= {};

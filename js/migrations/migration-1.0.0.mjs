@@ -54,55 +54,57 @@ export class Migration_1_0_0 extends Migration {
   }
 
   static async updateToken(token, tokenData) {
-    tokenData.flags ??= {};
+    const update = {};
     for (const field of DAT_TOKEN_FIELDS_TO_MIGRATE) {
-      if (tokenData.flags?.[MODULENAME]?.[field] !== undefined) {
-        tokenData.flags[DATNAME] ??= {};
-        tokenData.flags[DATNAME][field] = tokenData.flags[MODULENAME][field];
+      const val = tokenData.flags?.[MODULENAME]?.[field];
+      if (val !== undefined) {
+        update[`flags.${DATNAME}.${field}`] = val;
       }
     }
-    if (tokenData.flags?.[DATNAME]?.sheetstyle && SHEET_STYLE_ALIASES[tokenData.flags[DATNAME].sheetstyle]) {
-      tokenData.flags[DATNAME].sheetstyle = SHEET_STYLE_ALIASES[tokenData.flags[DATNAME].sheetstyle];
+    const sheetstyle = update[`flags.${DATNAME}.sheetstyle`] ?? tokenData.flags?.[DATNAME]?.sheetstyle;
+    if (sheetstyle && SHEET_STYLE_ALIASES[sheetstyle]) {
+      update[`flags.${DATNAME}.sheetstyle`] = SHEET_STYLE_ALIASES[sheetstyle];
     }
-    if (tokenData.flags?.[DGANAME]?.script) {
+    const script = tokenData.flags?.[DGANAME]?.script;
+    if (script) {
       const { signMessage } = game.modules.get(DGANAME).api.crypto;
-      const signature = JSON.stringify(await signMessage(tokenData.flags[DGANAME].script));
-      tokenData.flags[DGANAME] ??= {};
-      tokenData.flags[DGANAME].signature = signature;
+      const signature = JSON.stringify(await signMessage(script));
+      update[`flags.${DGANAME}.signature`] = signature;
     }
-    return tokenData;
+    return Object.keys(update).length ? update : null;
   }
 
   static async updateActor(actor, actorData) {
-    actorData.prototypeToken ??= {};
-    actorData.prototypeToken.flags ??= {};
+    const update = {};
+    const protoFlags = actorData.prototypeToken?.flags;
     for (const field of DAT_TOKEN_FIELDS_TO_MIGRATE) {
-      if (actorData.prototypeToken.flags?.[MODULENAME]?.[field] !== undefined) {
-        actorData.prototypeToken.flags[DATNAME] ??= {};
-        actorData.prototypeToken.flags[DATNAME][field] = actorData.prototypeToken.flags[MODULENAME][field];
+      const val = protoFlags?.[MODULENAME]?.[field];
+      if (val !== undefined) {
+        update[`prototypeToken.flags.${DATNAME}.${field}`] = val;
       }
     }
-    if (actorData.prototypeToken.flags?.[DATNAME]?.sheetstyle && SHEET_STYLE_ALIASES[actorData.prototypeToken.flags[DATNAME].sheetstyle]) {
-      actorData.prototypeToken.flags[DATNAME].sheetstyle = SHEET_STYLE_ALIASES[actorData.prototypeToken.flags[DATNAME].sheetstyle];
+    const sheetstyle = update[`prototypeToken.flags.${DATNAME}.sheetstyle`] ?? protoFlags?.[DATNAME]?.sheetstyle;
+    if (sheetstyle && SHEET_STYLE_ALIASES[sheetstyle]) {
+      update[`prototypeToken.flags.${DATNAME}.sheetstyle`] = SHEET_STYLE_ALIASES[sheetstyle];
     }
-    return actorData;
+    return Object.keys(update).length ? update : null;
   }
 
   static async updateTile(tile, tileData) {
-    tileData.flags ??= {};
+    const update = {};
     for (const field of DGA_TILE_FIELDS_TO_MIGRATE) {
-      if (tileData.flags?.[MODULENAME]?.[field] !== undefined) {
-        tileData.flags[DGANAME] ??= {};
-        tileData.flags[DGANAME][field] = tileData.flags[MODULENAME][field];
+      const val = tileData.flags?.[MODULENAME]?.[field];
+      if (val !== undefined) {
+        update[`flags.${DGANAME}.${field}`] = val;
       }
     }
-    if (tileData.flags?.[DGANAME]?.script) {
+    const script = update[`flags.${DGANAME}.script`] ?? tileData.flags?.[DGANAME]?.script;
+    if (script) {
       const { signMessage } = game.modules.get(DGANAME).api.crypto;
-      const signature = JSON.stringify(await signMessage(tileData.flags[DGANAME].script));
-      tileData.flags[DGANAME] ??= {};
-      tileData.flags[DGANAME].signature = signature;
+      const signature = JSON.stringify(await signMessage(script));
+      update[`flags.${DGANAME}.signature`] = signature;
     }
-    return tileData;
+    return Object.keys(update).length ? update : null;
   }
 
   static async updateRegionBehavior(regionBehavior, regionBehaviorData) {
@@ -139,23 +141,23 @@ export class Migration_1_0_0 extends Migration {
 
 
     // otherwise update the flag for "interact" to DGA
-    regionBehaviorData.flags ??= {};
     if (regionBehaviorData.flags?.[MODULENAME]?.hasTokenInteract !== undefined) {
-      regionBehaviorData.flags[DGANAME] ??= {};
-      regionBehaviorData.flags[DGANAME].hasTokenInteract = regionBehaviorData.flags[MODULENAME].hasTokenInteract;
+      return {
+        [`flags.${DGANAME}.hasTokenInteract`]: regionBehaviorData.flags[MODULENAME].hasTokenInteract,
+      };
     }
-    return regionBehaviorData;
+    return null;
   }
 
   static async updateScene(scene, sceneData) {
-    sceneData.flags ??= {};
+    const update = {};
     for (const field of DGA_SCENE_FIELDS_TO_MIGRATE) {
-      if (sceneData.flags?.[MODULENAME]?.[field] !== undefined) {
-        sceneData.flags[DGANAME] ??= {};
-        sceneData.flags[DGANAME][field] = sceneData.flags[MODULENAME][field];
+      const val = sceneData.flags?.[MODULENAME]?.[field];
+      if (val !== undefined) {
+        update[`flags.${DGANAME}.${field}`] = val;
       }
     }
-    return sceneData;
+    return Object.keys(update).length ? update : null;
   }
 
   static async updateSettings() {
